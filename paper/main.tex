@@ -4,7 +4,7 @@
 \usepackage{amsmath,amssymb,amsthm}
 \usepackage{booktabs}
 \usepackage{graphicx}
-\usepackage{hyperref}
+\usepackage[hidelinks]{hyperref}
 \usepackage{microtype}
 \usepackage{enumitem}
 \usepackage{placeins}
@@ -19,6 +19,7 @@
 \newcommand{\Ind}{\mathbf{1}}
 \newcommand{\IBG}{I_{\mathrm{BG}}}
 \newcommand{\IG}{I_{\mathrm{G}}}
+\newcommand{\IM}{I_{\mathrm{M}}}
 \newcommand{\UBLMI}{\mathrm{UB}_{\mathrm{LMI}}}
 
 \newtheorem{theorem}{Theorem}
@@ -29,7 +30,7 @@
 
 \setlength{\parskip}{0.45em}
 
-\title{The Blaker--Gaffke confidence interval:\\ exact, strictly shorter than Gaffke on small-support discrete scales}
+\title{Blaker Calibration of Gaffke Confidence Intervals for Discrete Bounded Means}
 \author{Horowitz}
 \date{}
 
@@ -37,38 +38,41 @@
 \maketitle
 
 \begin{abstract}
-Many real-world measurements take values in a small, known finite set: binary outcomes ($k = 2$), Net Promoter scores ($k = 3$), four-point grading rubrics ($k = 4$), and five-star ratings ($k = 5$).
-For the mean of a bounded variable, the Gaffke confidence interval guarantees finite-sample coverage at least $1 - \alpha$ for every sample size and distribution, reduces to the Clopper--Pearson interval at $k = 2$, and is the shortest published exact interval in recent comparisons.
-Because Gaffke intersects two one-sided level-$\alpha/2$ tests that are calibrated for arbitrary distributions on $[v_{\min}, v_{\max}]$, it leaves unused width on discrete supports with small $k$ and small to moderate $n$.
+Many applied measurements take values in a small, known finite set: binary outcomes ($k = 2$), Net Promoter scores ($k = 3$), four-point grading rubrics ($k = 4$), and five-star ratings ($k = 5$).
+For the mean of a bounded random variable, the Gaffke confidence interval guarantees finite-sample coverage at least $1 - \alpha$ for every sample size and distribution, reduces to the Clopper--Pearson interval at $k = 2$, and achieved the smallest mean expected width among valid intervals in recent discrete comparisons.
+Because Gaffke intersects two one-sided level-$\alpha/2$ tests calibrated over all distributions on $[v_{\min}, v_{\max}]$, it leaves unused width on discrete supports with small $k$ and small to moderate $n$.
 
-We define the \emph{Blaker--Gaffke} interval $\IBG(x)$ by inverting Gaffke's two-sided minimum p-value over the multinomial simplex slice of distributions with mean $\mu$.
-We prove that $\IBG(x)$ reduces identically to Blaker's (2000) binomial interval at $k = 2$, guarantees exact coverage at least $1 - \alpha$ for every $p \in \Delta_k$, and satisfies $\IBG(x) \subseteq \IG(x)$ for every outcome $x$.
-For $k \ge 3$, verifying coverage requires certifying a global maximum over a $(k - 2)$-dimensional probability slice and ruling out disconnected acceptance islands across continuous $\mu$; we show concrete $k = 3$ examples where restricting to two-bucket adversaries drops 95\% coverage to $92.3\%$ and where naive bisection misses an island of width $0.016$.
-To compute $\IBG$ for $k \in \{2, 3, 4, 5\}$, we combine an $O(\log(1/\mathrm{tol}))$ quasiconvex solver at $k = 2$ with monotone $O(n^{k-2})$ staircases, zero-transcendental Pascal bounds, a Log-Concave Integral Mean-Value bound ($\UBLMI$) on the one-step boundary strip $\partial_1 R$, and a leftmost-first continuous-$\mu$ island sweep.
-On the exact enumeration designs of Abraham (2026) for $k = 3$ and $k = 5$ at $\alpha = 0.05$, $\IBG$ cuts mean expected width by $6.4\%$ to $13.9\%$ relative to Gaffke (and up to $16.8\%$ at $\alpha = 0.10$), making it shorter on average than even the invalid Student $t$ interval across every tested design while preserving coverage at least $0.950$.
-A self-contained C99 and Python library with zero external statistical dependencies is publicly reproducible.
+We define the \emph{Blaker--Gaffke} confidence interval $\IBG(x)$ as the closed convex hull of the acceptance set obtained by inverting Gaffke's two-sided minimum p-value over the multinomial simplex slice of distributions with mean $\mu$.
+In exact real arithmetic, $\IBG(x)$ reduces identically to Blaker's (2000) binomial interval at $k = 2$, guarantees finite-sample coverage at least $1 - \alpha$ for every $p \in \Delta_k$, and satisfies $\IBG(x) \subseteq \IG(x)$ for every outcome $x$, with strict shortening on some outcomes and exact equality possible on others.
+For $k \ge 3$, computing this interval requires controlling the rejection probability over the entire mean slice and accounting for disconnected acceptance regions.
+For $k=3$, a procedure restricted to two support points and a grid of 401 means attains only $92.33\%$ coverage in a nominal $95\%$ experiment. We verify a disconnected acceptance region by rational arithmetic. In one example pointwise bisection shifts the lower endpoint inward by $0.0157$. In another, at $n=30$, the resulting coverage is $94.94\%$.
+To compute outer conservative approximations to $\IBG$ for $k \in \{2, 3, 4, 5\}$, we combine Klaschka's quasiconvex solver at $k = 2$ with monotone $O(n^{k-2})$-evaluation staircases, nested unimodal-binomial box bounds with explicit tail-truncation slack, a Log-Concave Integral Mean-Value bound ($\UBLMI$) on the one-step boundary strip $\partial_1 R$, explicit tri-state branch-and-bound verdicts, and a leftmost-first continuous-$\mu$ exclusion sweep.
+On the exact enumeration designs of Abraham (2026) for $k = 3$ and $k = 5$ at $\alpha = 0.05$, $\IBG$ reduces lattice-averaged expected width by $6.4\%$ to $13.9\%$ relative to Gaffke (and up to $16.8\%$ at $\alpha = 0.10$), whereas the distribution-free refinement of Ming et al.\ (2026, Proposition~4.5) yields zero shortening on these supports and at most $0.0020\%$ on its own constructed three-point laws for $n \in \{3, 5, 10\}$.
+A self-contained C99 and Python implementation with full reproduction scripts accompanies the manuscript.
 \end{abstract}
 
 % ============================================================================
 \section{Introduction}
 
 Suppose we observe $n$ independent draws from an unknown distribution supported on $k$ known numerical values $v_0 < v_1 < \dots < v_{k-1}$, summarized by the count vector $X = (C_0, \dots, C_{k-1}) \sim \Mult(n, p)$, and we seek a two-sided $(1 - \alpha)$ confidence interval for the mean $\mu = v^\top p = \sum_{j=0}^{k-1} v_j p_j$.
-Normal approximations (Wald, Student $t$) and asymptotic likelihood intervals can drop well below nominal coverage when $n$ is small or when $\mu$ sits near an endpoint of $[v_0, v_{k-1}]$.
-Distribution-free bounds such as Hoeffding \cite{hoeffding1963}, empirical Bernstein \cite{maurer2009}, Anderson \cite{anderson1969}, and hedged betting \cite{wsr2024} maintain exact finite-sample coverage, at the cost of wide intervals.
+Normal approximations (Wald, Student $t$) and asymptotic likelihood intervals can fall far below nominal coverage when $n$ is small or when $\mu$ lies near an endpoint of $[v_0, v_{k-1}]$.
+Distribution-free intervals such as Hoeffding \cite{hoeffding1963}, empirical Bernstein \cite{maurer2009}, Anderson \cite{anderson1969}, and hedged betting \cite{wsr2024} provide finite-sample coverage guarantees at the expense of wide intervals.
 
-Gaffke \cite{gaffke2005} introduced a nonparametric one-sided test for the mean of a nonnegative random variable; Learned-Miller and Thomas \cite{lmt2019} turned it into a two-sided bounded-mean confidence interval that reduces to Clopper--Pearson \cite{clopper1934} for binary data; and Vlassis and Thomas \cite{vlassis2026} recently proved Gaffke's conjecture in full generality, establishing finite-sample validity for every $n$ and every distribution.
-Ming et al.\ \cite{ming2026} showed that Gaffke's interval is asymptotically efficient (matching the normal interval width as $n \to \infty$) while also proving that it is inadmissible in finite samples.
-Abraham \cite{abraham2026} gave a fast $O(k N)$ saddlepoint quadrature algorithm for Gaffke's endpoints and showed by exact enumeration on $k = 3$ and $k = 5$ scales that Gaffke is the shortest published exact interval, beating betting intervals by $17\%$ to $20\%$ and Anderson's band by $19\%$ to $37\%$.
+Gaffke \cite{gaffke2005} introduced a nonparametric one-sided test for the mean of a nonnegative random variable; Learned-Miller and Thomas \cite{lmt2019} turned it into a two-sided bounded-mean confidence interval reducing to Clopper--Pearson \cite{clopper1934} for binary data; and Vlassis and Thomas \cite{vlassis2026} proved Gaffke's conjecture in full generality, establishing finite-sample validity for every $n$ and every distribution.
+Ming et al.\ \cite{ming2026} established three senses of asymptotic efficiency for Gaffke's interval under positive variance, while proving finite-sample inadmissibility and constructing an explicit strict refinement $\IM \subseteq \IG$ at the $95\%$ equal-tailed level (Proposition~4.5) that remains valid over all distributions on $[0, 1]$.
+Abraham \cite{abraham2026} introduced an $O(k N)$ Bromwich saddlepoint quadrature algorithm for Gaffke's endpoints and demonstrated by exact enumeration on $k = 3$ and $k = 5$ discrete scales that Gaffke is narrower than Anderson, Hoeffding, empirical Bernstein, and hedged betting intervals.
 
-Gaffke's interval remains conservative on small-support discrete scales for two reasons.
-First, it intersects two equal-tail level-$\alpha/2$ one-sided tests, just as Clopper--Pearson does for a single proportion; for binary data, Blaker \cite{blaker2000} showed that inverting the minimum one-sided tail probability directly at level $\alpha$ yields a strictly shorter exact interval nested inside Clopper--Pearson on every outcome.
-Second, Gaffke's calibration holds over all distributions on $[v_0, v_{k-1}]$, including continuous ones, whereas the actual sampling model lives on the finite simplex $\Delta_k$.
+When the data are known to lie on a small discrete support $\{v_0, \dots, v_{k-1}\}$, Gaffke's interval remains conservative for two reasons.
+First, it intersects two equal-tail level-$\alpha/2$ one-sided tests, just as Clopper--Pearson does for a single proportion.
+For binary data, Blaker \cite{blaker2000} showed that inverting the minimum one-sided tail probability directly at level $\alpha$ yields an exact interval contained in Clopper--Pearson for every outcome.
+Second, Gaffke's calibration holds over all distributions on $[v_0, v_{k-1}]$, including continuous laws, whereas the sampling model is restricted to the finite simplex $\Delta_k$.
+Proposition~4.5 of Ming et al.\ \cite{ming2026} applies to arbitrary laws on $[0,1]$. We compare both procedures on finite supports, including examples where their refinement shortens the interval.
 
 This paper makes three contributions:
 \begin{enumerate}[nosep,leftmargin=1.6em]
-  \item \emph{The Blaker--Gaffke interval (Section~\ref{sec:def}).} We combine Gaffke's two one-sided p-values into a discrete two-sided acceptability function $\gamma(x; \mu)$ maximized over the simplex slice $S(\mu) = \{p \in \Delta_k : v^\top p = \mu\}$. We prove that $\IBG(x)$ coincides identically with Blaker's binomial interval when $k = 2$ (Theorem~\ref{thm:k2}), achieves exact coverage $\Pp_p(\mu \in \IBG(X)) \ge 1 - \alpha$ for all $p \in \Delta_k$, and satisfies $\IBG(x) \subseteq \IG(x)$ pointwise for every outcome $x$ (Theorem~\ref{thm:exact}). We also give concrete $k = 3$ counterexamples showing why neither two-bucket boundary maximization nor pointwise bisection in $\mu$ is valid (Section~\ref{sec:pitfalls}).
-  \item \emph{A certified global optimization algorithm for $k \in \{2, 3, 4, 5\}$ (Section~\ref{sec:algo}).} For $k = 2$ we give a direct $O(\log(1/\mathrm{tol}))$ solver based on quasiconvexity between jumps \cite{klaschka2010}. For $k \in \{3, 4, 5\}$ we combine $O(n^{k-2})$ monotone staircase tracing (Lemma~\ref{lem:staircase}), zero-transcendental Pascal box upper bounds (Lemma~\ref{lem:ub1}), a Log-Concave Integral Mean-Value bound ($\UBLMI$) on the one-step boundary strip $\partial_1 R$ with certified gradient-interval face collapse (Lemma~\ref{lem:lmi}), and a leftmost-first continuous-$\mu$ branch-and-bound sweep that certifies the absence of missed Blaker acceptance islands (Theorem~\ref{thm:islands}).
-  \item \emph{Empirical comparison and self-contained software (Sections~\ref{sec:exp}--\ref{sec:software}).} Replicating the exact enumeration designs of Abraham \cite{abraham2026}, $\IBG$ reduces mean expected width relative to Gaffke by $7.4\%$ to $12.7\%$ on $k = 3$ ($n = 5, 10, 30$) and by $10.5\%$ to $13.9\%$ on $k = 5$ ($n = 5, 10$), outperforming even the invalid Student $t$ interval in mean width while maintaining coverage at least $0.950$. We also document clearly where plain Gaffke remains preferable ($k \ge 6$, continuous data, or large $n$).
+  \item \emph{The Blaker--Gaffke interval (Section~\ref{sec:def}).} We invert Gaffke's two-sided minimum p-value over the simplex slice $S(\mu) = \{p \in \Delta_k : v^\top p = \mu\}$. We prove in exact real arithmetic that $\IBG(x)$ reduces identically to Blaker's binomial interval at $k = 2$ (Theorem~\ref{thm:k2}), maintains exact coverage $\Pp_p(\mu \in \IBG(X)) \ge 1 - \alpha$ for every $p \in \Delta_k$, and satisfies $\IBG(x) \subseteq \IG(x)$ for every outcome $x$ (Theorem~\ref{thm:exact}). We also establish that containment is strict on some outcomes while equality can occur on others (Proposition~\ref{prop:strict}), and give concrete $k = 3$ examples showing why both two-bucket restriction and sweep-free bisection violate nominal coverage (Section~\ref{sec:pitfalls}).
+  \item \emph{Global optimization algorithm for $k \in \{2, 3, 4, 5\}$ (Section~\ref{sec:algo}).} At $k = 2$ we use Klaschka's quasiconvex solver \cite{klaschka2010}. For $k \in \{3, 4, 5\}$ we combine monotone staircases traced in $O(n^{k-2})$ Dirichlet tail calls (Lemma~\ref{lem:staircase}), nested unimodal-binomial box bounds with clipped outer parameter enclosures and explicit tail-truncation slack (Lemma~\ref{lem:ub1}), a Log-Concave Integral Mean-Value bound ($\UBLMI$) on the one-step boundary strip $\partial_1 R$ with gradient-interval face collapse (Lemma~\ref{lem:lmi}), explicit tri-state branch-and-bound verdicts that separate exclusion, feasible witnesses, and unresolved searches, and a leftmost-first continuous-$\mu$ exclusion sweep (Theorem~\ref{thm:islands}).
+  \item \emph{Empirical comparison, Ming et al.\ benchmark, and software (Sections~\ref{sec:exp}--\ref{sec:software}).} Extending the exact enumeration designs of Abraham \cite{abraham2026}, $\IBG$ cuts lattice-averaged expected width relative to Gaffke by $7.4\%$ to $12.7\%$ on $k = 3$ ($n = 5, 10, 30$) and by $10.45\%$ to $13.92\%$ on $k = 5$ ($n = 5, 10$), while maintaining lattice minimum coverage at least $0.950$. We compare directly against Proposition~4.5 of Ming et al.\ \cite{ming2026} on both the Abraham supports and Ming et al.'s constructed three-point laws $P_n$, audit the continuous-$\mu$ sweep adjustments via independent rational arithmetic, and delineate the boundary where plain Gaffke remains preferable.
 \end{enumerate}
 
 % ============================================================================
@@ -76,7 +80,7 @@ This paper makes three contributions:
 
 \subsection{Setup and definition}
 
-By affine invariance of the mean, rescale the distinct support values $v_0 < v_1 < \dots < v_{k-1}$ to $[0, 1]$ so that $v_0 = 0$ and $v_{k-1} = 1$; all interval endpoints map back by $v_{\min} + (v_{\max} - v_{\min})\,\mu$.
+By affine invariance of the mean, rescale the distinct support values $v_0 < v_1 < \dots < v_{k-1}$ to $[0, 1]$ so that $v_0 = 0$ and $v_{k-1} = 1$; interval endpoints map back via $v_{\min} + (v_{\max} - v_{\min})\,\mu$.
 Let $\Omega_{n,k} = \{x \in \mathbb{Z}_{\ge 0}^k : \sum_{j=0}^{k-1} x_j = n\}$ be the outcome space of $X \sim \Mult(n, p)$, where $p \in \Delta_k = \{p \in \R_{\ge 0}^k : \sum_j p_j = 1\}$.
 For each $\mu \in [0, 1]$, define the mean-constrained simplex slice
 \[
@@ -95,12 +99,15 @@ By Vlassis and Thomas \cite{vlassis2026}, for every distribution $p$ on $[0, 1]$
   \Pp_p\bigl(p_{\mathrm{lo}}(X; \mu) \le u\bigr) \le u, \qquad
   \Pp_p\bigl(p_{\mathrm{hi}}(X; \mu) \le u\bigr) \le u.
 \end{equation}
-The equal-tail Gaffke confidence interval at level $1 - \alpha$ is
-\[
-  \IG(x) = \{\mu \in [0, 1] : \min(p_{\mathrm{lo}}(x; \mu),\, p_{\mathrm{hi}}(x; \mu)) > \alpha / 2\}
+We use the closed quantile form of the equal-tail Gaffke confidence interval at level $1 - \alpha$:
+\begin{equation}\label{eq:gaffke}
+  \IG(x) = \bigl[L_{\mathrm{G}}(x),\, U_{\mathrm{G}}(x)\bigr]
          = \bigl[Q_{\alpha/2}(v^\top P_-),\, Q_{1-\alpha/2}(v^\top P_+)\bigr],
-\]
-where $Q_q$ is the $q$-quantile (taken as $0$ or $1$ when $P_-$ or $P_+$ is degenerate).
+\end{equation}
+where $Q_q$ denotes the $q$-quantile, taking $L_{\mathrm{G}}(n e_0) = 0$ and $U_{\mathrm{G}}(n e_{k-1}) = 1$ in the degenerate endpoint cases.
+Because $v^\top P_+$ stochastically dominates $v^\top P_-$ (by Lemma~\ref{lem:staircase} below) and $\alpha/2 < 1 - \alpha/2$ for $\alpha \in (0, 1)$, we always have $L_{\mathrm{G}}(x) \le U_{\mathrm{G}}(x)$, so $\IG(x)$ is a nonempty closed interval.
+Because $p_{\mathrm{lo}}(x; \cdot)$ is non-decreasing with $p_{\mathrm{lo}}(x; \mu) \le \alpha/2$ for all $\mu < L_{\mathrm{G}}(x)$, and symmetrically $p_{\mathrm{hi}}(x; \mu) \le \alpha/2$ for all $\mu > U_{\mathrm{G}}(x)$, every $\mu \in [0, 1] \setminus \IG(x)$ satisfies $\min(p_{\mathrm{lo}}(x; \mu), p_{\mathrm{hi}}(x; \mu)) \le \alpha/2$.
+Note that the strict inequality set $\{\mu \in [0, 1] : \min(p_{\mathrm{lo}}(x; \mu), p_{\mathrm{hi}}(x; \mu)) > \alpha/2\}$ omits the interior quantile endpoints of $\IG(x)$ and is a subset of $\IG(x)$.
 
 To remove the equal-tail union-bound slack while keeping Gaffke's ordering of outcomes, define the two-sided extremity statistic
 \[
@@ -116,27 +123,28 @@ The \emph{Blaker--Gaffke acceptability function} at candidate mean $\mu$ is the 
 \begin{equation}\label{eq:gamma}
   \gamma(x; \mu) = \sup_{p \in S(\mu)} \Pp_p\bigl(X \in R(\mu, t(x; \mu))\bigr).
 \end{equation}
-The acceptance set is $A(x) = \{\mu \in [0, 1] : \gamma(x; \mu) > \alpha\}$, and the \emph{Blaker--Gaffke confidence interval} is its convex hull
-\[
-  \IBG(x) = \mathrm{conv}(A(x)) = [\inf A(x),\, \sup A(x)]
-\]
-(taking $\mathrm{conv}(\emptyset) = \emptyset$ if $A(x)$ were empty).
-Taking the convex hull fills any narrow gaps between disconnected components of $A(x)$ so that the output is an interval; as Theorem~\ref{thm:exact} shows, this preserves both exact coverage and pointwise containment inside $\IG(x)$.
+The acceptance set is $A(x) = \{\mu \in [0, 1] : \gamma(x; \mu) > \alpha\}$, and the \emph{Blaker--Gaffke confidence interval} is its closed convex hull:
+\begin{equation}\label{eq:ibg}
+  \IBG(x) = \overline{\mathrm{conv}}(A(x)) = [\inf A(x),\, \sup A(x)],
+\end{equation}
+with the convention $\overline{\mathrm{conv}}(\emptyset) = \emptyset$ whenever $A(x) = \emptyset$.
+Closure matters even for convex acceptance sets. For example, with $k = 2$, $v = (0, 1)$, $n = 1$, $x = (0, 1)$, and $\alpha = 0.05$, we have $A(x) = (0.05, 1]$, which is already convex, while its closed convex hull is $[0.05, 1]$.
+Taking the convex hull also fills any gaps between disconnected components of $A(x)$ so that the output is an interval; Theorem~\ref{thm:exact} shows that this preserves both exact coverage and pointwise containment inside $\IG(x)$.
 
-\subsection{Exact reduction, coverage, and pointwise dominance}
+\subsection{Exact reduction, coverage, and pointwise containment}
 
 \begin{theorem}[Exact reduction to Blaker's binomial interval]\label{thm:k2}
-When $k = 2$ and $v = (0, 1)$, let $x = (n - m, m)$ with $m \in \{0, \dots, n\}$. Then $\gamma(x; \mu)$ equals Blaker's (2000) binomial acceptability function identically for every $\mu \in [0, 1]$, and $\IBG(x)$ coincides with Blaker's exact confidence interval for a binomial proportion.
+When $k = 2$ and $v = (0, 1)$, let $x = (n - m, m)$ with $m \in \{0, \dots, n\}$. Then $\gamma(x; \mu)$ equals Blaker's (2000) binomial acceptability function identically for every $\mu \in [0, 1]$, and $\IBG(x)$ coincides with the closure of Blaker's exact confidence interval for a binomial proportion.
 \end{theorem}
 
 \begin{proof}
 For $k = 2$ and $v = (0, 1)$, the slice $S(\mu) = \{(1 - \mu, \mu)\}$ is a singleton, so $C_1 \sim \Bin(n, \mu)$ and the supremum in \eqref{eq:gamma} drops out.
 For $\mu \in (0, 1)$ and $1 \le m \le n$, $v^\top P_- \sim \Beta(m, n - m + 1)$, whose CDF equals the binomial upper tail: $p_{\mathrm{lo}}(x; \mu) = I_\mu(m, n - m + 1) = \Pp_{\Bin(n,\mu)}(C_1 \ge m)$ (and equals $1$ at $m = 0$).
 Similarly, for $0 \le m \le n - 1$, $v^\top P_+ \sim \Beta(m + 1, n - m)$, so $p_{\mathrm{hi}}(x; \mu) = 1 - I_\mu(m + 1, n - m) = \Pp_{\Bin(n,\mu)}(C_1 \le m)$ (and equals $1$ at $m = n$).
-Hence $t(x; \mu) = \min(\Pp(C_1 \ge m), \Pp(C_1 \le m))$ and $\gamma(x; \mu) = \Pp_{\Bin(n,\mu)}(\min(\Pp(C_1 \ge m'), \Pp(C_1 \le m')) \le t(x; \mu))$, which is the definition of Blaker \cite[Section~2]{blaker2000}.
+Hence $t(x; \mu) = \min(\Pp(C_1 \ge m), \Pp(C_1 \le m))$ and $\gamma(x; \mu) = \Pp_{\Bin(n,\mu)}(\min(\Pp(C_1 \ge m'), \Pp(C_1 \le m')) \le t(x; \mu))$, which is the acceptability function of Blaker \cite[Section~2]{blaker2000}; at $\mu \in \{0, 1\}$ the boundary definitions match the degenerate binomial distributions $\Bin(n, 0)$ and $\Bin(n, 1)$ identically.
 \end{proof}
 
-\begin{theorem}[Exact finite-sample coverage and strict subset dominance]\label{thm:exact}
+\begin{theorem}[Exact finite-sample coverage and pointwise containment]\label{thm:exact}
 For every $k \ge 2$, every support $v_0 < \dots < v_{k-1}$, every $n \ge 1$, and every $\alpha \in (0, 1)$:
 \begin{enumerate}[nosep,label=(\roman*)]
   \item \emph{Exact coverage:} for every $p \in \Delta_k$ with $\mu = v^\top p$, $\Pp_p(\mu \in \IBG(X)) \ge 1 - \alpha$.
@@ -156,7 +164,8 @@ Since $A(x) \subseteq \IBG(x)$,
   \Pp_p(\mu \notin \IBG(X)) \le \Pp_p(\mu \notin A(X)) = \Pp_p(X \in E) \le \Pp_p(X \in R(\mu, t^*)) \le \alpha.
 \]
 
-\emph{(ii)} Take any $\mu \notin \IG(x)$. Then $t(x; \mu) \le \alpha / 2$.
+\emph{(ii)} If $A(x) = \emptyset$, then $\IBG(x) = \emptyset \subseteq \IG(x)$.
+Otherwise, take any $\mu \in [0, 1] \setminus \IG(x)$. By \eqref{eq:gaffke}, $t(x; \mu) \le \alpha / 2$.
 For every $p \in S(\mu)$, the union bound and \eqref{eq:vt} give
 \[
   \Pp_p\bigl(X \in R(\mu, t(x; \mu))\bigr)
@@ -164,67 +173,108 @@ For every $p \in S(\mu)$, the union bound and \eqref{eq:vt} give
   \le \frac{\alpha}{2} + \frac{\alpha}{2} = \alpha.
 \]
 Taking the supremum over $p \in S(\mu)$ gives $\gamma(x; \mu) \le \alpha$, so $\mu \notin A(x)$.
-Therefore $A(x) \subseteq \IG(x)$. Since $\IG(x)$ is an interval (hence convex), $\IBG(x) = \mathrm{conv}(A(x)) \subseteq \IG(x)$.
+Therefore $A(x) \subseteq \IG(x)$.
+Because $\IG(x)$ is closed and convex, the closed convex hull satisfies $\IBG(x) = \overline{\mathrm{conv}}(A(x)) \subseteq \IG(x)$.
 \end{proof}
 
-\subsection{Why naive shortcuts fail for $k \ge 3$}\label{sec:pitfalls}
+Theorem~\ref{thm:exact}(ii) establishes weak containment on every outcome.
+Strict shortening does not hold universally across all $(n, \alpha, x)$, as the following proposition demonstrates.
 
-Two natural shortcuts fail to preserve Theorem~\ref{thm:exact}(i), and concrete $k = 3$ examples show why both must be avoided.
+\begin{proposition}[Strict improvement and equality cases]\label{prop:strict}
+On any normalized support $0 = v_0 < \dots < v_{k-1} = 1$:
+\begin{enumerate}[nosep,label=(\roman*)]
+  \item For $n = 2$, $x = 2 e_{k-1}$, and $\alpha = \frac12$, we have $\IBG(x) = \IG(x) = [\frac12, 1]$.
+  \item For $n = 1$, $x = e_{k-1}$, and $\alpha = 0.05$, we have $\IBG(x) = [0.05, 1] \subsetneq [0.025, 1] = \IG(x)$.
+\end{enumerate}
+\end{proposition}
+
+\begin{proof}
+\emph{(i)} For $x = 2 e_{k-1}$, $v^\top P_- \sim \Beta(2, 1)$ gives $p_{\mathrm{lo}}(x; \mu) = \mu^2$, so $L_{\mathrm{G}}(x) = Q_{1/4}(\Beta(2, 1)) = \frac12$ and $\IG(x) = [\frac12, 1]$.
+For any $\mu \in (\frac12, 1]$, we have $t(x; \mu) = \mu^2$, while $p_{\mathrm{hi}}(2 e_0; \mu) = (1 - \mu)^2 < \mu^2$.
+Hence both extreme outcomes $2 e_0$ and $2 e_{k-1}$ lie in $R(\mu, t(x; \mu))$.
+Under the feasible two-point law $p = (1 - \mu) e_0 + \mu e_{k-1} \in S(\mu)$,
+\[
+  \gamma(x; \mu) \ge \Pp_p(\{2 e_0, 2 e_{k-1}\}) = (1 - \mu)^2 + \mu^2 = \frac12 + 2\Bigl(\mu - \frac12\Bigr)^2 > \frac12 = \alpha.
+\]
+Thus $(\frac12, 1] \subseteq A(x) \subseteq \IG(x) = [\frac12, 1]$, and taking the closed convex hull gives $\IBG(x) = [\frac12, 1] = \IG(x)$.
+
+\emph{(ii)} For $n = 1$ and $x = e_{k-1}$, $v^\top P_- \sim \mathrm{Unif}(0, 1)$, so $L_{\mathrm{G}}(x) = 0.025$ and $\IG(x) = [0.025, 1]$.
+For any $\mu \in (0, \frac12)$, $t(x; \mu) = \mu$.
+Every other outcome $e_j$ ($j < k - 1$) satisfies $p_{\mathrm{lo}}(e_j; \mu) = 1$ if $j = 0$ and $\min(1, \mu / v_j) > \mu$ if $j > 0$, while $v^\top P_+(e_j) = v_j + (1 - v_j) U$ ($U \sim \mathrm{Unif}(0, 1)$) gives $p_{\mathrm{hi}}(e_j; \mu) = \min(1, (1 - \mu)/(1 - v_j)) \ge 1 - \mu > \mu$.
+Hence $R(\mu, \mu) = \{e_{k-1}\}$; since $p_{k-1} \le v^\top p = \mu$ for all $p \in S(\mu)$ with equality at $(1 - \mu)e_0 + \mu e_{k-1}$, we obtain $\gamma(x; \mu) = \sup_{p \in S(\mu)} p_{k-1} = \mu$.
+Therefore $A(x) \cap (0, \frac12) = (0.05, \frac12)$, while $\gamma(x; \mu) \ge \mu \ge \frac12 > 0.05$ on $[\frac12, 1]$, yielding $\IBG(x) = [0.05, 1]$.
+\end{proof}
+
+\subsection{Why naive shortcuts fail for \texorpdfstring{$k \ge 3$}{k >= 3}}\label{sec:pitfalls}
+
+Two natural shortcuts fail to preserve Theorem~\ref{thm:exact}(i), and concrete $k = 3$ examples demonstrate coverage violations from both.
 
 \paragraph{Interior adversaries beat two-bucket boundaries.}
 Every extreme point of the convex polytope $S(\mu)$ is supported on at most two buckets.
-If $\Pp_p(X \in R)$ were convex in $p$, maximizing over the $O(k^2)$ two-bucket vertices of $S(\mu)$ would suffice.
+If $p \mapsto \Pp_p(X \in R)$ were convex, maximizing over the $O(k^2)$ two-bucket vertices of $S(\mu)$ would suffice.
 It is not convex.
-For $k = 3$, $v = (0, \frac12, 1)$, $n = 10$, and $\alpha = 0.05$, take the outcome $x = (6, 2, 2)$ and candidate mean $\mu = 0.1484$.
-The two boundary vertices of $S(0.1484)$ are $(0.8516, 0, 0.1484)$ and $(0.7032, 0.2968, 0)$, giving $\max_{2\text{-bucket}} \Pp_p(R) = 0.0483 \le 0.05$; yet the interior distribution $p = (0.787, 0.130, 0.083) \in S(0.1484)$ attains $\Pp_p(R) = 0.0921$, nearly twice $\alpha$.
-Evaluating the resulting two-bucket-only interval across all $66$ outcomes on the $3{,}321$-point $3$-simplex lattice drops minimum coverage to $0.9233$ at $p = (0.2375, 0.2250, 0.5375)$, with $12.2\%$ of the simplex falling below $0.95$.
-Global optimization over the full $(k - 2)$-dimensional slice $S(\mu)$ is therefore unavoidable.
+For $k = 3$, $v = (0, \frac12, 1)$, $n = 10$, and $\alpha = 0.05$, take $x = (6, 2, 2)$ and $\mu = 0.1484$.
+By exact rational summation over the actual rejection set $R(0.1484, t(x; 0.1484))$, the two vertices of $S(0.1484)$ are $(0.8516, 0, 0.1484)$ and $(0.7032, 0.2968, 0)$, giving rejection probabilities $0.04827674$ and $0.04503754$ (at most $0.04828 < 0.05$).
+Yet the interior law $p = (0.7866, 0.1300, 0.0834) \in S(0.1484)$ attains exact rejection probability $0.09216037 > 0.05$.
+Evaluating a two-bucket-only procedure (scanning a 401-point mean grid on $[L_{\mathrm{G}}, \hat\mu]$) across all $66$ outcomes on the $3{,}321$-point simplex lattice yields minimum coverage $0.9233$ at $p = (0.2375, 0.2250, 0.5375)$, with $12.2\%$ of the $3{,}321$ lattice points falling below $0.95$.
+The example rules out relying on the vertices alone. A valid upper bound must also account for the interior of the slice.
 
-\paragraph{Disconnected Blaker acceptance islands.}
-As in the binomial case \cite{blaker2000,klaschka2010}, $\gamma(x; \mu)$ is piecewise smooth with jumps whenever an outcome enters or leaves $R(\mu, t(x; \mu))$, and it is not monotone in $\mu$.
-Consequently $A(x)$ can contain narrow disconnected intervals (Blaker islands) to the left of the main acceptance region.
-If a solver simply bisects $\gamma(x; \mu) > \alpha$ on $[\IG^-(x), \hat\mu]$, it can skip an island and return a lower endpoint strictly above $\inf A(x)$, breaking exact coverage.
-Figure~\ref{fig:island} illustrates this for $k = 3$, $v = (0, \frac12, 1)$, $n = 10$, $\alpha = 0.05$, and $x = (5, 1, 4)$: $\gamma(x; \mu)$ crosses $0.05$ at $\mu = 0.1966$, drops below $0.05$ at $\mu = 0.1992$, and stays rejected until $\mu = 0.2123$, where naive bisection lands, missing an island gap of width $0.0157$.
-Such islands are common: across the $1{,}001$ outcomes of $k = 5, n = 10, \alpha = 0.05$, our certified sweep detects $170$ islands (Table~\ref{tab:multik}).
+\paragraph{Disconnected Blaker acceptance islands and sweep-free undercoverage.}
+As in the binomial case \cite{blaker2000,klaschka2010}, changes in the rejection set can cause jumps in $\gamma(x;\mu)$.
+Consequently $A(x)$ can contain narrow disconnected components (Blaker islands) to the left of the main acceptance region.
+Figure~\ref{fig:island} illustrates this for $k = 3$, $v = (0, \frac12, 1)$, $n = 10$, $\alpha = 0.05$, and $x = (5, 1, 4)$.
+The solid curve is a numerical approximation maximizing over $121$ candidate laws per $\mu$.
+To verify the island independently of the C solver, we evaluate exact rational Bernstein bounds (within $10^{-11}$) at fixed means: $\gamma(x; 0.19668) < 0.04999$, $\gamma(x; 0.19669) > 0.05000$, $\gamma(x; 0.198) > 0.05184$, $\gamma(x; 0.1992) > 0.05358$, $\gamma(x; 0.1993) < 0.03895$, $\gamma(x; 0.2123) < 0.049991$, and $\gamma(x; 0.2124) > 0.05008$.
+The entire gap satisfies $\sup_{\mu \in [0.1993, 0.2123]} \gamma(x;\mu) \le 0.049998 < 0.05$. The values at $0.198$ and $0.2124$ exceed $0.05$, so they belong to different components. The curve suggests a width of about $0.0026$ for the first of these components.
+
+For this independent check, we express each law on the three category slice as a mixture of its two vertices. Conditioning on the number of draws from the first vertex gives the Bernstein coefficients of the event probability in the mixture weight. The largest coefficient bounds the polynomial above. We subdivide at the midpoint using rational arithmetic until the bound differs from the best evaluated value by at most $10^{-11}$.
+For a range $[a,b]$ we use the enlarged rejection set in Theorem~\ref{thm:islands}. At fixed middle mass $u$ the vector $(1-a-u/2,u,b-u/2)$ dominates every feasible probability vector coordinatewise, hence also every multinomial monomial. It has mass $s=1+b-a$. Normalization puts it on the slice with mean $b/s$, so multiplying the slice bound by $s^n$ gives an upper bound for the range. We subdivide the mean range as needed.
+Pointwise bisection skips the island and lands at $0.2123$, shifting the estimated lower endpoint upward by $0.0157$ relative to the sweep endpoint $0.1966$.
+
+Missing part of $A(x)$ on isolated outcomes does not by itself establish undercoverage of the resulting interval procedure.
+To verify actual undercoverage when the continuous-$\mu$ sweep is omitted, consider $k = 3$, $v = (0, \frac12, 1)$, $n = 30$, $\alpha = 0.05$, and the distribution $p = (0.82601, 0.067, 0.10699)$ with exact mean $\mu = 0.14049$.
+Enumerating all $496$ outcomes at default tolerance ($10^{-4}$) and summing exact rational multinomial probabilities for the computed endpoints gives coverage $0.9494065573 < 0.95$ with the sweep disabled, compared to $0.9586583822 \ge 0.95$ with the sweep enabled.
 
 \begin{figure}[t]
   \centering
   \includegraphics[width=0.92\linewidth]{fig_island.pdf}
-  \caption{Exact acceptability $\gamma(x; \mu)$ for $k = 3$, $v = (0, \frac12, 1)$, $n = 10$, $x = (5, 1, 4)$, and $\alpha = 0.05$. The shaded triangle on $[0.1966, 0.1992]$ is a disconnected acceptance island missed by pointwise bisection ($0.2123$). The dashed curve shows the two-bucket boundary maximum, which underestimates $\gamma$ across both the island and the main transition.}
+  \caption{Acceptability curve for $k = 3$, $v = (0, \frac12, 1)$, $n = 10$, $x = (5, 1, 4)$, and $\alpha = 0.05$. The solid curve is a numerical approximation maximizing over $121$ candidate laws per $\mu$; filled and open circles mark independent exact rational Bernstein checks above and below $0.05$, confirming a disconnected component of estimated width $0.0026$ near $[0.19669, 0.1992]$ separated by an excluded gap $[0.1993, 0.2123]$ from the main acceptance region near $0.2124$. Pointwise bisection lands at $0.2123$, missing the island and shifting the lower endpoint by $0.0157$.}
   \label{fig:island}
 \end{figure}
 
 % ============================================================================
-\section{Certified global optimization algorithm}\label{sec:algo}
+\section{Global optimization algorithm}\label{sec:algo}
 
 By symmetry, reflecting $v \mapsto 1 - \mathrm{rev}(v)$ and $x \mapsto \mathrm{rev}(x)$ turns the upper endpoint $\sup A(x)$ into $1 - \inf A(\mathrm{rev}(x))$.
-We therefore describe only the computation of the lower endpoint $L_{\mathrm{BG}} = \inf A(x)$ on $[L_{\mathrm{G}}, \hat\mu]$ (if $x = n e_0$, $L_{\mathrm{BG}} = 0$).
+We therefore describe only the computation of the lower endpoint on $[L_{\mathrm{G}}(x), U_{\mathrm{G}}(x)]$ (when $x = n e_0$, the lower endpoint is $0$).
 
-\subsection{Exact $k = 2$ solver without grid scanning}\label{sec:k2}
+\subsection{Binomial \texorpdfstring{$k = 2$}{k = 2} solver without grid scanning}\label{sec:k2}
 
 For $k = 2$ and $x = (n - m, m)$ with $m \ge 1$, let $L_{\mathrm{G}} = I^{-1}_{\alpha/2}(m, n - m + 1)$ be the Clopper--Pearson lower bound, so $\Pp_{L_{\mathrm{G}}}(C_1 \ge m) = \alpha / 2 < \frac12$.
 Let $k_0 = \max\{j < m : \Pp_{L_{\mathrm{G}}}(C_1 \le j) \le \alpha / 2\}$ (taking $k_0 = -1$ if none).
 Because $\Pp_{L_{\mathrm{G}}}(C_1 \le m - 1) = 1 - \alpha / 2 > \alpha / 2$, we always have $k_0 \le m - 2$, so $k_{\mathrm{jump}} = k_0 + 1 \le m - 1 < m$.
 Let $p_{\mathrm{jump}} \in (L_{\mathrm{G}}, 1)$ be the unique root of the strictly decreasing function $\mu \mapsto \Pp_\mu(C_1 \le k_{\mathrm{jump}}) - \Pp_\mu(C_1 \ge m)$.
-On $[L_{\mathrm{G}}, p_{\mathrm{jump}})$, $\Pp_\mu(C_1 \le m) > \Pp_\mu(C_1 \le k_{\mathrm{jump}}) > \Pp_\mu(C_1 \ge m)$ and $\Pp_\mu(C_1 \le k_0) < \alpha / 2 < \Pp_\mu(C_1 \ge m)$, so
+At $\mu = L_{\mathrm{G}}$, we have $\Pp_{L_{\mathrm{G}}}(C_1 \le k_0) \le \alpha/2 = \Pp_{L_{\mathrm{G}}}(C_1 \ge m)$ (equality can occur, as in Proposition~\ref{prop:strict}(i)).
+On the open interval $(L_{\mathrm{G}}, p_{\mathrm{jump}})$, strict monotonicity gives $\Pp_\mu(C_1 \le k_0) < \alpha / 2 < \Pp_\mu(C_1 \ge m) < \Pp_\mu(C_1 \le k_{\mathrm{jump}}) < \Pp_\mu(C_1 \le m)$, so
 \[
   \gamma(x; \mu) = f_{k_0}(\mu) := \Pp_\mu(C_1 \ge m) + \Pp_\mu(C_1 \le k_0),
 \]
-while at $\mu = p_{\mathrm{jump}}$ the jump raises $\gamma(x; p_{\mathrm{jump}}) = 2 \Pp_{p_{\mathrm{jump}}}(C_1 \ge m) > \alpha$.
-Moreover, differentiating gives
+while at $\mu = p_{\mathrm{jump}}$ the jump yields $\gamma(x; p_{\mathrm{jump}}) = 2 \Pp_{p_{\mathrm{jump}}}(C_1 \ge m) > \alpha$ (so $p_{\mathrm{jump}} \in A(x)$ and $A(x) \neq \emptyset$).
+Differentiating gives
 \[
   f'_{k_0}(\mu) = n \Bigl[\Pp_{\Bin(n-1,\mu)}(Y = m - 1) - \Pp_{\Bin(n-1,\mu)}(Y = k_0)\Bigr]
 \]
-(with $\Pp(Y = -1) = 0$). For $k_0 = -1$ the derivative is strictly positive; for $0 \le k_0 \le m - 2$, the ratio of the two terms scales as $(\mu / (1 - \mu))^{m - 1 - k_0}$, strictly increasing in $\mu$.
-Thus $f_{k_0}$ is quasiconvex on $[L_{\mathrm{G}}, p_{\mathrm{jump}}]$ (at most one sign change in $f'_{k_0}$, from negative to positive) with $f_{k_0}(L_{\mathrm{G}}) \le \alpha$.
-Hence if $f_{k_0}(p_{\mathrm{jump}}) \le \alpha$ then $L_{\mathrm{BG}} = p_{\mathrm{jump}}$; otherwise $f_{k_0}(\mu) = \alpha$ has a unique crossing in $[L_{\mathrm{G}}, p_{\mathrm{jump}}]$ found by bisection \cite{klaschka2010}.
-The entire computation requires only $O(\log n + \log(1/\mathrm{tol}))$ incomplete Beta evaluations for any $n \ge 1$, taking $0.1$ to $0.2$~ms even at $n = 500$ and $\mathrm{tol} = 10^{-10}$.
+(with $\Pp(Y = -1) = 0$).
+For $k_0 = -1$ the derivative is strictly positive; for $0 \le k_0 \le m - 2$, the ratio of the two terms scales as $(\mu / (1 - \mu))^{m - 1 - k_0}$, strictly increasing in $\mu$.
+Thus $f_{k_0}$ is quasiconvex on $(0, 1)$ with $f_{k_0}(L_{\mathrm{G}}) \le \alpha$, so $\{\mu \in (L_{\mathrm{G}}, p_{\mathrm{jump}}] : f_{k_0}(\mu) \le \alpha\}$ is either empty (giving $L_{\mathrm{BG}} = L_{\mathrm{G}}$, as in Proposition~\ref{prop:strict}(i)) or an interval $(L_{\mathrm{G}}, \mu^*]$.
+Consequently, if $f_{k_0}(p_{\mathrm{jump}}) \le \alpha$ then $L_{\mathrm{BG}} = p_{\mathrm{jump}}$; otherwise bisection on $[L_{\mathrm{G}}, p_{\mathrm{jump}}]$ using the sign of $f_{k_0}(\mu) - \alpha$ converges to the unique threshold $\mu^* = \inf\{\mu \in (L_{\mathrm{G}}, p_{\mathrm{jump}}] : f_{k_0}(\mu) > \alpha\} \in [L_{\mathrm{G}}, p_{\mathrm{jump}})$ \cite{klaschka2010}.
+The implementation uses the left end of the numerical jump bracket to stop the continuous search before the discontinuity. For fixed $\alpha$ the computation requires $O(\log n + \log(1/\mathrm{tol}))$ incomplete Beta evaluations for any $n \ge 1$.
 
-\subsection{Monotone staircase representation for $k \in \{3, 4, 5\}$}\label{sec:stair}
+\subsection{Monotone staircase representation for \texorpdfstring{$k \in \{3, 4, 5\}$}{k in {3, 4, 5}}}\label{sec:stair}
 
-Enumerating all $|\Omega_{n,k}| = \binom{n+k-1}{k-1} = O(n^{k-1})$ outcomes to test membership in $R(\mu, t)$ is unnecessary because Gaffke's p-values are stochastically monotone.
+Testing every outcome in $\Omega_{n,k}$ (size $\binom{n+k-1}{k-1} = O(n^{k-1})$) for membership in $R(\mu, t)$ is unnecessary because Gaffke's p-values are stochastically monotone.
 
-\begin{lemma}[Stochastic monotonicity and $O(n^{k-2})$ staircases]\label{lem:staircase}
+\begin{lemma}[Stochastic monotonicity and staircase representation]\label{lem:staircase}
 If $x' = x - e_i + e_j$ moves one unit of count from bucket $i$ to a higher bucket $j > i$, then $p_{\mathrm{lo}}(x'; \mu) \le p_{\mathrm{lo}}(x; \mu)$ and $p_{\mathrm{hi}}(x'; \mu) \ge p_{\mathrm{hi}}(x; \mu)$ for every $\mu \in [0, 1]$.
 Consequently, for fixed $(\mu, t)$ and each tuple of upper counts $c_{2:} = (c_{k-1}, \dots, c_2)$ with remaining count $r = n - \sum_{m=2}^{k-1} c_m$, there exist thresholds $a(c_{2:}) \in \{0, \dots, r + 1\}$ and $b(c_{2:}) \in \{-1, \dots, r\}$, both coordinatewise non-increasing in $c_{2:}$, such that
 \[
@@ -237,16 +287,17 @@ Consequently, for fixed $(\mu, t)$ and each tuple of upper counts $c_{2:} = (c_{
 Represent $P_- = G / \sum_m G_m$ with independent $G_m \sim \mathrm{Gamma}(x_m + \Ind_{m=0}, 1)$.
 Replacing $x$ by $x'$ shifts one independent $\mathrm{Exp}(1)$ summand $E$ from $v_i G_i$ to $v_j G_j$ inside the numerator $v^\top G$ while keeping the denominator distribution identical.
 Since $v_j > v_i$, $v^\top P_-$ increases samplewise, so $\Pp(v^\top P_- \le \mu)$ cannot increase.
-The same coupling proves $p_{\mathrm{hi}}(x'; \mu) \ge p_{\mathrm{hi}}(x; \mu)$.
-Fixing $c_{2:}$ and moving one unit from bucket $0$ to bucket $1$ makes $p_{\mathrm{lo}}$ non-increasing and $p_{\mathrm{hi}}$ non-decreasing in $c_1$, yielding the thresholds $a(c_{2:})$ and $b(c_{2:})$; moving one unit from bucket $0$ to any bucket $m \ge 2$ shows both thresholds are non-increasing in $c_m$.
+The same coupling proves $p_{\mathrm{hi}}(x'; \mu) \ge p_{\mathrm{hi}}(x; \mu)$ for $\mu \in (0, 1)$, and both inequalities hold directly from the boundary definitions at $\mu \in \{0, 1\}$.
+Fixing $c_{2:}$ and moving one unit from bucket $0$ to bucket $1$ makes $p_{\mathrm{lo}}$ non-increasing and $p_{\mathrm{hi}}$ non-decreasing in $c_1$, yielding thresholds $a(c_{2:})$ and $b(c_{2:})$; moving one unit from bucket $0$ to any bucket $m \ge 2$ shows both thresholds are non-increasing in $c_m$.
 \end{proof}
 
-Warm-starting each step of the staircase from its predecessor along each coordinate traces both arrays $a$ and $b$ in $O(n^{k-2})$ Dirichlet CDF/SF evaluations instead of $O(n^{k-1})$.
+Warm-starting each staircase coordinate from its predecessor traces both arrays $a$ and $b$ in $O(n^{k-2})$ Dirichlet tail evaluations per $(\mu, t)$ trace (rather than $O(n^{k-1})$).
+This count bounds the number of tail evaluations for a single staircase trace and does not bound the total branch-and-bound runtime.
 For $k = 5$ and $n \ge 16$, the two independent staircases $a$ and $b$ are traced concurrently on two threads.
 
-\subsection{Zero-transcendental nested unimodal-binomial bound $\mathrm{UB}_1$}\label{sec:ub1}
+\subsection{Nested unimodal-binomial box bound \texorpdfstring{$\mathrm{UB}_1$}{UB1}}\label{sec:ub1}
 
-Parameterize the slice $S(\mu)$ by the $d = k - 2$ interior weights $u = (p_1, \dots, p_{k-2}) \in \R_{\ge 0}^{k-2}$, which uniquely determine the two endpoint probabilities
+Parameterize the slice $S(\mu)$ by the $d = k - 2$ interior weights $u = (p_1, \dots, p_{k-2}) \in \R_{\ge 0}^{k-2}$, which determine the two endpoint probabilities
 \begin{equation}\label{eq:param}
   p_{k-1}(u, \mu) = \mu - \sum_{j=1}^{k-2} v_j p_j, \qquad
   p_0(u, \mu) = (1 - \mu) - \sum_{j=1}^{k-2} (1 - v_j) p_j.
@@ -258,7 +309,8 @@ Factor $\Mult(n, p)$ sequentially from bucket $k - 1$ down to bucket $1$:
   C_j \mid (C_{k-1}, \dots, C_{j+1}) \sim \Bin(r_{j+1}, \rho_j), \quad
   C_1 \mid C_{2:} \sim \Bin(r_2, q),
 \]
-where $r_j = n - \sum_{m \ge j} C_m$, $\rho_j = p_j / (1 - \sum_{m > j} p_m)$ for $j = 2, \dots, k - 2$, and $q = p_1 / (p_0 + p_1)$.
+where $r_j = n - \sum_{m \ge j} C_m$, $D_j = 1 - \sum_{m > j} p_m = \sum_{i=0}^{j} p_i$, $\rho_j = p_j / D_j$ for $j = 2, \dots, k - 2$, and $q = \rho_1 = p_1 / (p_0 + p_1)$.
+Whenever $D_j = 0$ at a feasible law $p$, we have $\sum_{m > j} p_m = 1$, so $r_{j+1} = 0$ almost surely and $\Pp(\Bin(0, \rho_j) = 0) = 1$ for every choice of $\rho_j \in [0, 1]$.
 For a fixed rejection set $R$ represented by staircases $(a, b)$,
 \begin{equation}\label{eq:factor}
   f(u, \mu) = \Pp_{p(u,\mu)}(X \in R)
@@ -266,10 +318,26 @@ For a fixed rejection set $R$ represented by staircases $(a, b)$,
 \end{equation}
 where $\psi(r, q; a, b) = \Pp_{\Bin(r,q)}(Y \ge a \text{ or } Y \le b)$ equals $1$ if $a \le 0$, $b \ge r$, or $b \ge a - 1$, and equals $\Pp(Y \ge a) + \Pp(Y \le b)$ otherwise.
 
-\begin{lemma}[Zero-transcendental box bound $\mathrm{UB}_1$]\label{lem:ub1}
-Let $B = [\mu_{\mathrm{lo}}, \mu_{\mathrm{hi}}] \times \prod_{j=1}^{k-2} [\ell_j, h_j]$ be an axis-aligned box intersecting the feasible region.
+On boxes intersecting the feasibility boundary, some box corners can lie outside $S$.
+Evaluating corner formulas directly therefore yields conservative outer enclosures rather than exact extrema over $B \cap S$ (for example, with $v = (0, \frac12, 1)$, $\mu = 0.1$, and $u \in [0, 0.5]$, feasibility stops at $u = 0.2$ where $q = 0.2$, whereas evaluating the corner formula at $u = 0.5$ gives $0.5 / 1.15 \approx 0.435$).
+The following lemma proves that clipped corner enclosures are always valid outer bounds on $B \cap S$.
+
+\begin{lemma}[Clipped outer-enclosure box bound $\mathrm{UB}_1$]\label{lem:ub1}
+Let $B = [\mu_{\mathrm{lo}}, \mu_{\mathrm{hi}}] \times \prod_{j=1}^{k-2} [\ell_j, h_j] \subseteq [0, 1]^{k-1}$ be an axis-aligned box with $B \cap S \neq \emptyset$.
+For each $j \in \{1, \dots, k - 2\}$, define
+\begin{align*}
+  A_j^{\max} &= (1 - \mu_{\mathrm{lo}}) + \sum_{i=1}^{j-1} v_i h_i - \sum_{i=j+1}^{k-2} (1 - v_i) \ell_i, \\
+  A_j^{\min} &= (1 - \mu_{\mathrm{hi}}) + \sum_{i=1}^{j-1} v_i \ell_i - \sum_{i=j+1}^{k-2} (1 - v_i) h_i,
+\end{align*}
+and set
+\[
+  \rho_j^{\min} = \begin{cases} 0, & \ell_j = 0, \\ \min\!\bigl(1,\, \frac{\ell_j}{A_j^{\max} + v_j \ell_j}\bigr), & \ell_j > 0, \end{cases}
+  \qquad
+  \rho_j^{\max} = \begin{cases} 0, & h_j = 0, \\ 1, & h_j > 0 \text{ and } A_j^{\min} + v_j h_j \le h_j, \\ \frac{h_j}{A_j^{\min} + v_j h_j}, & h_j > 0 \text{ and } A_j^{\min} + v_j h_j > h_j. \end{cases}
+\]
+Set $p_{k-1}^{\min} = \max(0, \mu_{\mathrm{lo}} - \sum_{j=1}^{k-2} v_j h_j)$ and $p_{k-1}^{\max} = \min(1, \mu_{\mathrm{hi}} - \sum_{j=1}^{k-2} v_j \ell_j)$, and write $[q_{\min}, q_{\max}] = [\rho_1^{\min}, \rho_1^{\max}]$. Then:
 \begin{enumerate}[nosep,label=(\roman*)]
-  \item Every conditional parameter $p_{k-1}$, $\rho_j$ ($2 \le j \le k - 2$), and $q$ is coordinatewise monotone in $(u, \mu)$ on the feasible set, so exact box enclosures $[p_{k-1}^{\min}, p_{k-1}^{\max}]$, $[\rho_j^{\min}, \rho_j^{\max}]$, and $[q_{\min}, q_{\max}]$ follow in closed form from box corners.
+  \item For every feasible $(u, \mu) \in B \cap S$, $p_{k-1}(u, \mu) \in [p_{k-1}^{\min}, p_{k-1}^{\max}]$, and whenever $D_j(u, \mu) > 0$, $\rho_j(u, \mu) \in [\rho_j^{\min}, \rho_j^{\max}] \subseteq [0, 1]$ (while $D_j = 0$ forces $r_{j+1} = 0$ almost surely).
   \item For every $m \ge 1$ and $0 \le j \le m$, $r \mapsto \Pp(\Bin(m, r) = j)$ is unimodal with unique maximum at $r^* = j / m$ (and identically $1$ when $m = 0$), so
   \[
     \max_{r \in [r_{\min}, r_{\max}]} \Pp(\Bin(m, r) = j)
@@ -279,36 +347,42 @@ Let $B = [\mu_{\mathrm{lo}}, \mu_{\mathrm{hi}}] \times \prod_{j=1}^{k-2} [\ell_j
         \Pp(\Bin(m, r_{\max}) = j), & j > m r_{\max}.
       \end{cases}
   \]
-  \item Replacing each PMF in \eqref{eq:factor} by its box maximum and using the tail enclosure
+  \item Replacing each PMF in \eqref{eq:factor} by its maximum over $[p_{k-1}^{\min}, p_{k-1}^{\max}]$ or $[\rho_j^{\min}, \rho_j^{\max}]$ and using the tail enclosure
   \[
     \psi(r_2, q; a, b) \le \min\Bigl(1,\, \Pp_{\Bin(r_2, q_{\max})}(Y \ge a) + \Pp_{\Bin(r_2, q_{\min})}(Y \le b)\Bigr)
   \]
-  yields a sound upper bound $\mathrm{UB}_1(B) \ge \sup_{(u,\mu) \in B \cap S} f(u, \mu)$.
+  yields a valid upper bound $\mathrm{UB}_1(B) \ge \sup_{(u,\mu) \in B \cap S} f(u, \mu)$.
 \end{enumerate}
 \end{lemma}
 
 \begin{proof}
-Write the denominator $D_j = 1 - \sum_{m > j} p_m$ of $\rho_j$ in terms of $(u, \mu)$ via \eqref{eq:param}:
+\emph{(i)} The enclosure for $p_{k-1}$ is immediate from \eqref{eq:param} and $p_{k-1} \in [0, 1]$.
+For $j \in \{1, \dots, k - 2\}$, \eqref{eq:param} gives $D_j = A_j(p_{-j}, \mu) + v_j p_j$, where $A_j(p_{-j}, \mu) = (1 - \mu) + \sum_{i=1}^{j-1} v_i p_i - \sum_{i=j+1}^{k-2} (1 - v_i) p_i$.
+On any feasible point $(u, \mu) \in B \cap S$, $A_j(p_{-j}, \mu) = D_j - v_j p_j = \sum_{i=0}^{j-1} p_i + (1 - v_j) p_j \ge 0$, and monotonicity in the signs of the coefficients gives $A_j^{\min} \le A_j(p_{-j}, \mu) \le A_j^{\max}$.
+In particular, since $B \cap S \neq \emptyset$, $A_j^{\max} \ge 0$.
+Therefore $t \mapsto t / (A_j^{\max} + v_j t)$ is non-decreasing for $t>0$, so when $D_j > 0$ and $\ell_j > 0$,
 \[
-  D_j = (1 - \mu) + \sum_{i=1}^{j} v_i p_i - \sum_{i=j+1}^{k-2} (1 - v_i) p_i, \qquad
-  p_0 + p_1 = (1 - \mu) + v_1 p_1 - \sum_{i=2}^{k-2} (1 - v_i) p_i.
+  \rho_j(u, \mu) = \frac{p_j}{A_j(p_{-j}, \mu) + v_j p_j} \ge \frac{p_j}{A_j^{\max} + v_j p_j} \ge \frac{\ell_j}{A_j^{\max} + v_j \ell_j} \ge \rho_j^{\min}
 \]
-For $p_j$ itself, $\partial \rho_j / \partial p_j = (D_j - v_j p_j) / D_j^2 \ge 0$ because $D_j - v_j p_j = \sum_{i=0}^{j-1} p_i + (1 - v_j) p_j \ge 0$ on the feasible set; every other coordinate appears only in $D_j$ with fixed sign, so $\rho_j$ is non-decreasing in $(p_j, p_{j+1}, \dots, p_{k-2}, \mu)$ and non-increasing in $(p_1, \dots, p_{j-1})$.
-The same holds for $q = p_1 / (p_0 + p_1)$, and $p_{k-1} = \mu - \sum_{j=1}^{k-2} v_j p_j$ is affine.
-Part (ii) follows because $\frac{d}{dr} \ln \Pp(\Bin(m, r) = j) = (j - m r) / (r(1 - r))$ changes sign once at $r = j / m$.
-Part (iii) follows because $\Pp(\Bin(r, q) \ge a)$ is non-decreasing in $q$ and $\Pp(\Bin(r, q) \le b)$ is non-increasing in $q$.
+(and $A_j^{\max} + v_j \ell_j \ge (1 - v_j) \ell_j + v_j \ell_j = \ell_j > 0$).
+For the upper bound, if $h_j = 0$ then $p_j = 0$ on $B \cap S$ so $\rho_j = 0 = \rho_j^{\max}$.
+If $h_j > 0$ and $A_j^{\min} + v_j h_j \le h_j$, the definition sets $\rho_j^{\max} = 1 \ge \rho_j(u, \mu)$.
+If $h_j > 0$ and $A_j^{\min} + v_j h_j > h_j$, then $A_j^{\min} > (1 - v_j) h_j > 0$, so $A_j(p_{-j}, \mu) + v_j p_j \ge A_j^{\min} + v_j p_j > 0$ on $B \cap S$; monotonicity of $t \mapsto t / (A_j^{\min} + v_j t)$ on $[0, \infty)$ then gives $\rho_j(u, \mu) \le p_j / (A_j^{\min} + v_j p_j) \le h_j / (A_j^{\min} + v_j h_j) = \rho_j^{\max} < 1$.
+
+\emph{(ii)} Differentiating gives $\frac{d}{dr} \ln \Pp(\Bin(m, r) = j) = (j - m r) / (r(1 - r))$, whose sign changes at $r=j/m$ when $0<j<m$. For $j=0$ the mass decreases, and for $j=m$ it increases.
+\emph{(iii)} Follows because $\Pp(\Bin(r, q) \ge a)$ is non-decreasing in $q$ and $\Pp(\Bin(r, q) \le b)$ is non-increasing in $q$.
 \end{proof}
 
-For $n \le 256$, the binomial PMF, CDF, and survival tables at $r_{\min}, r_{\max}, q_{\min}, q_{\max}$ are filled by Pascal's triangle recurrence in L1 cache, and the universal peak table $\Pp(\Bin(m, j/m) = j)$ is precomputed once per process.
-Evaluating $\mathrm{UB}_1(B)$ therefore executes zero $\exp$, $\log$, or incomplete Beta calls inside branch-and-bound.
+In the C implementation ($n \le 256$), the conditional tables at $\rho_j^{\min}, \rho_j^{\max}, q_{\min}, q_{\max}$ are constructed via Pascal's triangle recurrences using only additions and multiplications alongside a process-wide precomputed peak table $\Pp(\Bin(m, j/m) = j)$, while the outer one-dimensional binomial row for $C_{k-1}$ uses a mode-anchored recurrence initialized with $\log$/$\exp$ evaluations at the mode boundaries.
+Whenever small binomial PMF entries below $\varepsilon_{\mathrm{trunc}} = 10^{-18}$ are skipped in the nested loops, an explicit upper bound on every omitted term (using $\varepsilon_{\mathrm{trunc}}$ times the maximum inner sum size) is added back so that tail truncation never invalidates the upper bound in exact arithmetic.
 
-\subsection{Log-concave integral mean-value bound $\UBLMI$ on $\partial_1 R$}\label{sec:lmi}
+\subsection{Log-concave integral mean-value bound \texorpdfstring{$\UBLMI$}{UB\_LMI} on \texorpdfstring{$\partial_1 R$}{d1 R}}\label{sec:lmi}
 
-On small boxes near the global maximum, $\mathrm{UB}_1$ has $O(\sqrt{n}\,h)$ slack because taking independent maxima of each conditional PMF breaks conservation of total probability.
-A naive second-order Taylor bound on the two-step boundary strip $\partial_2 R$ achieves $O(h^2)$ in box width $h$, yet taking absolute values of the multinomial Hessian discards sign cancellations across $\partial_2 R$, leaving an $O(n^{1.5} h^2)$ prefactor that slows $k = 5$ branch-and-bound.
-We eliminate this overhead using an exact first-order integral representation on the smaller one-step boundary strip $\partial_1 R$.
+On small boxes near the global maximum, $\mathrm{UB}_1$ can remain loose because taking independent maxima of conditional PMFs breaks conservation of total probability.
+To obtain tighter bounds for $n \ge 2$ while preserving first-order sign cancellations, we use an exact integral representation on the one-step boundary strip $\partial_1 R$.
+(When $n = 1$, $f(p) = \sum_{j=0}^{k-1} p_j \Ind(e_j \in R)$ is affine in $(u, \mu)$ and $\mathrm{UB}_1$ is used directly.)
 
-For any $p \in \Delta_k$ (including boundary faces where $p_j = 0$), conditioning on the first $n - 1$ trials yields the singularity-free partial derivatives
+For $n \ge 2$ and any $p \in \Delta_k$ (including boundary faces where $p_j = 0$), conditioning on the first $n - 1$ trials yields the singularity-free partial derivatives
 \begin{equation}\label{eq:grad}
   \frac{\partial f}{\partial p_j}(p) = n\, g_j(p), \qquad g_j(p) := \Pp_p\bigl(X^{(n-1)} + e_j \in R\bigr) \in [0, 1],
 \end{equation}
@@ -318,56 +392,71 @@ Define the one-step boundary strip
 \[
   \partial_1 R = \bigl\{y \in \Omega_{n-1,k} : (d_1(y), \dots, d_{k-2}(y), d_\mu(y)) \neq 0\bigr\}.
 \]
-For any feasible anchor $(u_c, \mu_c) \in B \cap S$ with $p_c = p(u_c, \mu_c)$ and any feasible $(u, \mu) \in B \cap S$ with displacement $\delta = (u - u_c, \mu - \mu_c)$, integrating the directional derivative along the straight line $p(t) = (1 - t) p_c + t p(u, \mu)$ gives the exact identity
+For any feasible anchor $(u_c, \mu_c) \in B \cap S$ with $p_c = p(u_c, \mu_c)$ and any feasible $(u, \mu) \in B \cap S$ with displacement $\delta = (u - u_c, \mu - \mu_c)$, integrating the directional derivative along the segment $p(t) = (1 - t) p_c + t p(u, \mu)$ yields the exact identity
 \begin{equation}\label{eq:mvt}
   f(u, \mu) - f(u_c, \mu_c)
   = n \sum_{y \in \partial_1 R} \left(\int_0^1 \Pp_{p(t)}(y)\,dt\right) \bigl(\delta \cdot d(y)\bigr).
 \end{equation}
-Equation~\eqref{eq:mvt} keeps the exact sign of every term $\delta \cdot d(y)$.
 
 \begin{lemma}[Log-concave integral MVT bound $\UBLMI$ and gradient intervals]\label{lem:lmi}
-Fix a box $B$ with vertices $\{v^{(r)}\}_{r=1}^{2^{d'}}$ ($d' = k - 2$ for fixed $\mu$, $d' = k - 1$ for a $\mu$-box) and a feasible anchor $(u_c, \mu_c) \in B \cap S$. Let $\delta^{(r)} = v^{(r)} - (u_c, \mu_c)$.
-For each $y = (c_0, \dots, c_{k-1}) \in \partial_1 R$, the function $g_y(t) = \ln \Pp_{p(t)}(y) = \ln C(y) + \sum_j c_j \ln p_j(t)$ is concave on $[0, 1]$, yielding:
+Let $n \ge 2$. Fix a box $B$ with vertices $\{v^{(r)}\}_{r=1}^{2^{d'}}$ ($d' = k - 2$ for fixed $\mu$, $d' = k - 1$ for a $\mu$-box) and a feasible anchor $(u_c, \mu_c) \in B \cap S$. Let $\delta^{(r)} = v^{(r)} - (u_c, \mu_c)$.
+For each $y = (c_0, \dots, c_{k-1}) \in \partial_1 R$, define the log-probability $g_y(t) = \ln \Pp_{p(t)}(y) = \ln C(y) + \sum_{j : c_j > 0} c_j \ln p_j(t)$ (taking $g_y(t) = -\infty$ when some $c_j > 0$ has $p_j(t) = 0$). Then $g_y$ is concave on $[0, 1]$, yielding:
 \begin{enumerate}[nosep,label=(\roman*)]
-  \item \emph{Upper integral bound $I_{\max}(y) \ge \int_0^1 \Pp_{p(t)}(y)\,dt$:} let $\alpha_{\mathrm{tan}}(y) = \max_{(u,\mu)\in B} \nabla \ln \Pp_{p_c}(y) \cdot \delta$ (when $p_{c,j} > 0$ for all $c_j > 0$), and let $g_{\mathrm{hi}}(y)$ be the minimum of the empirical peak $\ln \Pp_{y/(n-1)}(y)$, the box-max $\ln C(y) + \sum_j c_j \ln p_j^{\max}$, the anchor tangent $g_y(0) + \alpha_{\mathrm{tan}}(y)$, and a concave tangent at a point $p^* \in B$ with $p^*_j > 0$ whenever $c_j > 0$ (obtained by clamping $y/(n-1)$ to $B$ and shrinking toward $p_c$ if needed). Then $g_y(t) \le \min(g_y(0) + \alpha_{\mathrm{tan}}(y)\,t,\, g_{\mathrm{hi}}(y))$, whose exponential integrates in closed form to $I_{\max}(y) \le e^{g_{\mathrm{hi}}(y)}$.
-  \item \emph{Lower integral bound $I_{\min}(y) \le \int_0^1 \Pp_{p(t)}(y)\,dt$:} split coordinates into $Z = \{j : \min_r p_j(v^{(r)}) \le 0 \text{ or } p_{c,j} = 0\}$ and $Z^c$. On $Z$, feasibility $p_j(u, \mu) \ge 0$ gives $p_j(t) \ge (1 - t) p_{c,j}$; on $Z^c$, concavity of $\ln p_j$ gives $\sum_{j \in Z^c} c_j \ln(p_j(t) / p_{c,j}) \ge -\beta(y)\,t$, with
+  \item \emph{Upper integral bound $I_{\max}(y) \ge \int_0^1 \Pp_{p(t)}(y)\,dt$:} let $g_{\mathrm{hi}}(y)$ be the minimum of the empirical peak $\ln \Pp_{y/(n-1)}(y)$, the box-max $\ln C(y) + \sum_{j:c_j>0} c_j \ln p_j^{\max}$ (where $p_j^{\max} = \max_r \max(0, p_j(v^{(r)}))$), and a concave tangent at any point $p^* \in B$ satisfying $p^*_j > 0$ for all $j$ with $c_j > 0$ (obtained by clamping $y/(n-1)$ to $B$ and shrinking toward $p_c$ when needed).
+  If $p_{c,j} = 0$ for some $j$ with $c_j > 0$, the anchor log-tangent is undefined and we set the fallback $I_{\max}(y) = e^{g_{\mathrm{hi}}(y)} \le \Pp_{y/(n-1)}(y)$.
+  Otherwise, let $\alpha_{\mathrm{tan}}(y) = \max_{(u,\mu)\in B} \nabla \ln \Pp_{p_c}(y) \cdot \delta$, tighten $g_{\mathrm{hi}}(y) \leftarrow \min(g_{\mathrm{hi}}(y), g_y(0) + \alpha_{\mathrm{tan}}(y))$, and integrate $\exp(\min(g_y(0) + \alpha_{\mathrm{tan}}(y)\,t,\, g_{\mathrm{hi}}(y)))$ over $t \in [0, 1]$ in closed form to obtain $I_{\max}(y) \le e^{g_{\mathrm{hi}}(y)}$.
+  \item \emph{Lower integral bound $I_{\min}(y) \le \int_0^1 \Pp_{p(t)}(y)\,dt$:} if $p_{c,j} = 0$ for some $j$ with $c_j > 0$, set the fallback $I_{\min}(y) = 0$.
+  Otherwise, split coordinates into $Z = \{j : \min_r p_j(v^{(r)}) \le 0 \text{ or } p_{c,j} = 0\}$ and $Z^c$. On $Z$, feasibility $p_j(u, \mu) \ge 0$ gives $p_j(t) \ge (1 - t) p_{c,j}$; on $Z^c$, concavity of $\ln p_j$ gives $\sum_{j \in Z^c} c_j \ln(p_j(t) / p_{c,j}) \ge -\beta(y)\,t$, with
   \[
     \beta(y) = -\min_r \sum_{j \in Z^c} c_j \ln\frac{p_j(v^{(r)})}{p_{c,j}} \ge 0.
   \]
   Letting $k_0 = \sum_{j \in Z} c_j$,
   \[
-    \int_0^1 \Pp_{p(t)}(y)\,dt \ge \Pp_{p_c}(y) \int_0^1 (1 - t)^{k_0} e^{-\beta(y) t}\,dt =: I_{\min}(y),
+    \int_0^1 \Pp_{p(t)}(y)\,dt \ge \Pp_{p_c}(y) \int_0^1 (1 - t)^{k_0} e^{-\beta(y) t}\,dt,
   \]
-  evaluated in closed form for $k_0 = 0, 1$ and bounded below without cancellation by Jensen's inequality $e^{-\beta/(k_0+2)} / (k_0 + 1)$ for $k_0 \ge 2$.
+  evaluated in closed form for $k_0 = 0$ ($\beta \ge 10^{-5}$) and $k_0 = 1$ ($\beta > 0.1$), and bounded below without cancellation by Jensen's inequality $\Pp_{p_c}(y)\, e^{-\beta(y)/(k_0 + 2)} / (k_0 + 1)$ otherwise, defining $I_{\min}(y)$.
   \item \emph{Corner-coupled bound:} for every feasible $(u, \mu) \in B \cap S$,
   \begin{equation}\label{eq:ublmi}
   \begin{aligned}
-    f(u, \mu) &\le \UBLMI(B) \\
-    &:= f(u_c, \mu_c) + n \max_{r=1,\dots,2^{d'}} \sum_{y \in \partial_1 R} \Bigl[\Ind_{\delta^{(r)}\cdot d(y) > 0}\, I_{\max}(y) + \Ind_{\delta^{(r)}\cdot d(y) \le 0}\, I_{\min}(y)\Bigr]\, \delta^{(r)} \cdot d(y).
+    f(u, \mu) &\le \UBLMI(B) := f(u_c, \mu_c) \\
+    &\quad + n \max_{r=1,\dots,2^{d'}} \sum_{y \in \partial_1 R} \Bigl[\Ind_{\delta^{(r)}\cdot d(y) > 0}\, I_{\max}(y) + \Ind_{\delta^{(r)}\cdot d(y) \le 0}\, I_{\min}(y)\Bigr]\, \delta^{(r)} \cdot d(y).
   \end{aligned}
   \end{equation}
-  \item \emph{Certified gradient intervals:} when $\mu_{\mathrm{lo}} = \mu_{\mathrm{hi}}$, using $p_{\min}(y) = \Pp_{p_c}(y) e^{-\beta(y)} \Ind_{k_0=0}$ and $p_{\mathrm{hi}}(y) = e^{g_{\mathrm{hi}}(y)}$ in the same $\partial_1 R$ loop yields exact enclosures $[G_{\mathrm{lo},a}, G_{\mathrm{hi},a}] \ni \frac{\partial f}{\partial u_a}(u, \mu)$ on $B \cap S$. If $G_{\mathrm{hi},a} < 0$, the maximum over $B \cap S$ lies on the lower face $u_a = \ell_a$; if $G_{\mathrm{lo},a} > 0$ and the upper corner of $B$ is feasible, it lies on the upper face $u_a = h_a$.
+  \item \emph{Gradient intervals:} when $\mu_{\mathrm{lo}} = \mu_{\mathrm{hi}}$, using $p_{\min}(y) = \Pp_{p_c}(y) e^{-\beta(y)} \Ind_{k_0=0}$ (or $0$ in the zero-anchor fallback) and $p_{\mathrm{hi}}(y) = e^{g_{\mathrm{hi}}(y)}$ in the same $\partial_1 R$ loop yields enclosures $[G_{\mathrm{lo},a}, G_{\mathrm{hi},a}] \ni \frac{\partial f}{\partial u_a}(u, \mu)$ on $B \cap S$. If $G_{\mathrm{hi},a} < 0$, the maximum over $B \cap S$ lies on the lower face $u_a = \ell_a$; if $G_{\mathrm{lo},a} > 0$ and the upper corner of $B$ is feasible, it lies on the upper face $u_a = h_a$.
 \end{enumerate}
 \end{lemma}
 
 \begin{proof}
-Each $p_j(t)$ is affine and nonnegative on $[0, 1]$, so $t \mapsto c_j \ln p_j(t)$ is concave on $[0, 1]$, making $g_y$ concave.
-Concavity yields $g_y(t) \le g_y(0) + g'_y(0)\,t \le g_y(0) + \alpha_{\mathrm{tan}}(y)\,t$ and $g_y(t) \le g_{\mathrm{hi}}(y)$ for all $t \in [0, 1]$, proving (i).
-For (ii), if $j \in Z$ then $p_j(t) = (1 - t)p_{c,j} + t p_j(u, \mu) \ge (1 - t)p_{c,j}$; if $j \in Z^c$ then concavity of $t \mapsto \ln p_j(t)$ gives $\ln(p_j(t)/p_{c,j}) \ge t \ln(p_j(u, \mu)/p_{c,j})$, and concavity of $(u,\mu) \mapsto \sum_{j \in Z^c} c_j \ln(p_j(u,\mu)/p_{c,j})$ on $B$ implies its minimum is attained at a vertex $v^{(r)}$, proving $\sum_{j \in Z^c} c_j \ln(p_j(t)/p_{c,j}) \ge -\beta(y)\,t$.
-For $k_0 \ge 2$, the normalized density $(k_0 + 1)(1 - t)^{k_0}$ on $[0, 1]$ has mean $1 / (k_0 + 2)$, so Jensen's inequality gives $\int_0^1 (1 - t)^{k_0} e^{-\beta t}\,dt \ge e^{-\beta / (k_0 + 2)} / (k_0 + 1)$.
+Each $p_j(t)$ is affine and nonnegative on $[0, 1]$, so $g_y$ is concave on $[0, 1]$.
+On the open convex domain $\{(u, \mu) : p_j(u, \mu) > 0 \text{ for all } j \text{ with } c_j > 0\}$, the function $\ln \Pp_{p(u,\mu)}(y)$ is concave, so any tangent hyperplane at $p^*$ inside that domain bounds $g_y$ from above on $B \cap S$ (where any coordinate with $c_j > 0$ vanishes, $\Pp_p(y) = 0 \le e^{g_{\mathrm{hi}}(y)}$ trivially).
+When $p_{c,j} = 0$ for some $c_j > 0$, $0 \le \Pp_{p(t)}(y) \le e^{g_{\mathrm{hi}}(y)}$ gives the fallback bounds $0 \le \int_0^1 \Pp_{p(t)}(y)\,dt \le e^{g_{\mathrm{hi}}(y)}$.
+When $p_{c,j} > 0$ for all $c_j > 0$, concavity yields $g_y(t) \le g_y(0) + g'_y(0)\,t \le g_y(0) + \alpha_{\mathrm{tan}}(y)\,t$ and $g_y(t) \le g_{\mathrm{hi}}(y)$ for all $t \in [0, 1]$, proving (i).
+
+For (ii) in the positive-anchor case, $j \in Z$ gives $p_j(t) = (1 - t) p_{c,j} + t p_j(u, \mu) \ge (1 - t) p_{c,j}$; for $j \in Z^c$, concavity of $t \mapsto \ln p_j(t)$ gives $\ln(p_j(t)/p_{c,j}) \ge t \ln(p_j(u, \mu)/p_{c,j})$, and concavity of $(u, \mu) \mapsto \sum_{j \in Z^c} c_j \ln(p_j(u, \mu)/p_{c,j})$ on $B$ implies its minimum is attained at a vertex $v^{(r)}$, yielding $\sum_{j \in Z^c} c_j \ln(p_j(t)/p_{c,j}) \ge -\beta(y)\,t$.
+For every $k_0 \ge 0$, the normalized density $(k_0 + 1)(1 - t)^{k_0}$ on $[0, 1]$ has mean $1 / (k_0 + 2)$, so Jensen's inequality gives $\int_0^1 (1 - t)^{k_0} e^{-\beta t}\,dt \ge e^{-\beta / (k_0 + 2)} / (k_0 + 1)$, and multiplying by $\Pp_{p_c}(y)$ yields the stated lower bound.
+
 For (iii), write $\delta = \sum_r \lambda_r \delta^{(r)}$ with $\lambda_r \ge 0$ and $\sum_r \lambda_r = 1$.
 For each $y$ and $r$, $\bigl(\int_0^1 \Pp_{p(t)}(y)\,dt\bigr)(\delta^{(r)} \cdot d(y))$ is bounded above by the bracketed term in \eqref{eq:ublmi}; summing over $y$, taking the convex combination with weights $\lambda_r$, and bounding the average by the maximum over $r$ yields \eqref{eq:ublmi}.
-Part (iv) follows directly from \eqref{eq:grad} since $p_{\min}(y) \le \Pp_p(y) \le p_{\mathrm{hi}}(y)$ on $B \cap S$, and along any coordinate $u_a$ the lower face $u_a = \ell_a$ always remains feasible whenever $B \cap S \neq \emptyset$ because reducing $u_a$ increases both $p_{k-1}$ and $p_0$.
+Part (iv) follows from \eqref{eq:grad} since $p_{\min}(y) \le \Pp_p(y) \le p_{\mathrm{hi}}(y)$ on $B \cap S$, and along any coordinate $u_a$ the lower face $u_a = \ell_a$ always remains feasible whenever $B \cap S \neq \emptyset$ because decreasing $u_a$ increases both $p_{k-1}$ and $p_0$.
 \end{proof}
 
-As $h \to 0$, both $I_{\max}(y) - \Pp_{p_c}(y)$ and $\Pp_{p_c}(y) - I_{\min}(y)$ are $O(n h)\,\Pp_{p_c}(y)$ (with a factor of $\frac12$ from integrating over $[0, 1]$), and multiplying by $|\delta| = O(h)$ gives $O(n h^2)$ total excess on $\partial_1 R$ while keeping exact first-order sign cancellation across every corner.
-Every skipped tail point with $p_{\mathrm{hi}}(y) < p_{\mathrm{skip}}$ is explicitly charged $+ n\,n_{\mathrm{skip}}\,p_{\mathrm{skip}}\,\Delta_{\max}$ to $\UBLMI(B)$ (and $\pm n\,n_{\mathrm{skip}}\,p_{\mathrm{skip}}$ to $[G_{\mathrm{lo}}, G_{\mathrm{hi}}]$), where $\Delta_{\max} = \sum_a \max(h_a - u_{c,a}, u_{c,a} - \ell_a)$, so tail skipping never compromises soundness.
+\begin{remark}[Local scaling of $\UBLMI$ slack]
+On any box $B$ bounded strictly away from all simplex boundary faces ($p_j \ge \varepsilon > 0$ on $B$ for every $j$, so $Z = \emptyset$), for fixed $n$ and box diameter $h \to 0$, both $\alpha_{\mathrm{tan}}(y)$ and $\beta(y)$ are $O((n/\varepsilon) h)$, hence $I_{\max}(y) - I_{\min}(y) = O((n/\varepsilon) h)\,\Pp_{p_c}(y)$.
+Accounting for $|\delta| = O(h)$, $\sum_{y \in \partial_1 R} \Pp_{p_c}(y) \le 1$, and the outer factor $n$ in \eqref{eq:mvt}, the excess of $\UBLMI(B)$ above the first-order term is $O((n^2/\varepsilon) h^2)$ as $h \to 0$ on compact interior subsets.
+Near a boundary face where $j \in Z$ and $c_j > 0$, this relative estimate does not hold: for example, with a single middle count $c_1 = 1$ on $u_1 \in [0, h]$ and anchor $u_{c,1} = h / 2$, the integral lower bound $\Pp_{p_c}(y) \int_0^1 (1 - t)\,dt = \frac12 \Pp_{p_c}(y)$ leaves a relative gap of at least $\frac12$, although $\Pp_{p_c}(y) = O(h^{k_0})$ itself vanishes as $h \to 0$.
+\end{remark}
 
-\subsection{Continuous-$\mu$ certification of Blaker acceptance islands}\label{sec:islands}
+In the implementation, every skipped tail point with $p_{\mathrm{hi}}(y) < p_{\mathrm{skip}}$ adds $+ n\,n_{\mathrm{skip}}\,p_{\mathrm{skip}}\,\Delta_{\max}$ to $\UBLMI(B)$ (and $\pm n\,n_{\mathrm{skip}}\,p_{\mathrm{skip}}$ to $[G_{\mathrm{lo}}, G_{\mathrm{hi}}]$), where
+\[
+  \Delta_{\max} = \sum_{a=1}^{k-2} \max(h_a - u_{c,a},\, u_{c,a} - \ell_a) + \Ind_{\mu_{\mathrm{lo}} < \mu_{\mathrm{hi}}} \max(\mu_{\mathrm{hi}} - \mu_c,\, \mu_c - \mu_{\mathrm{lo}}).
+\]
+Because $|d_j(y)| \le 1$ and $|d_\mu(y)| \le 1$, tail skipping preserves the upper-bound inequality in exact arithmetic.
 
-To guarantee that no disconnected acceptance island is missed on $[L_{\mathrm{G}}, L_{\mathrm{bisect}}]$, we certify entire real intervals $[\mu_a, \mu_b]$ simultaneously.
+\subsection{Tri-state verdicts and continuous-\texorpdfstring{$\mu$}{mu} exclusion sweep}\label{sec:islands}
 
-\begin{theorem}[Continuous-$\mu$ island certification]\label{thm:islands}
+To ensure that no disconnected acceptance island is discarded on $[L_{\mathrm{G}}, L_{\mathrm{bisect}}]$, we bound entire real intervals $[\mu_a, \mu_b]$ simultaneously.
+
+\begin{theorem}[Superset exclusion over a mean interval]\label{thm:islands}
 For any observed outcome $x \in \Omega_{n,k}$ and any interval $[\mu_a, \mu_b] \subseteq [0, 1]$, let $t_{\max} = \min(p_{\mathrm{lo}}(x; \mu_b),\, p_{\mathrm{hi}}(x; \mu_a))$ and define the superset rejection region
 \[
   R_{\mathrm{sup}}([\mu_a, \mu_b]) = R_L(\mu_a, t_{\max}) \cup R_R(\mu_b, t_{\max}).
@@ -386,125 +475,196 @@ For any $y \in R_L(\mu, t(x; \mu))$, $p_{\mathrm{lo}}(y; \mu_a) \le p_{\mathrm{l
 Symmetrically, $R_R(\mu, t(x; \mu)) \subseteq R_R(\mu_b, t_{\max})$.
 \end{proof}
 
-Our algorithm runs in two stages:
+Both the fixed-$\mu$ point solver and the continuous-$\mu$ box solver return an explicit \emph{tri-state status}:
+\begin{itemize}[nosep,leftmargin=1.6em]
+  \item \texttt{EXCLUDED}: every box in the partition of the feasible slice has upper bound at most $\alpha$ (either the priority queue empties without any early exit, or the maximum remaining heap bound is at most $\alpha$).
+  \item \texttt{WITNESS}: a feasible law gives probability above $\alpha$ for the event being bounded. For a mean range this event is $R_{\mathrm{sup}}$, so a witness alone does not establish acceptance at any particular mean.
+  \item \texttt{UNRESOLVED}: search terminated before proving exclusion or finding a witness (a box reached its minimum coordinate width, the node budget or heap capacity was reached, or a non-finite bound occurred).
+\end{itemize}
+Only \texttt{EXCLUDED} is permitted to discard a candidate mean or mean interval; both \texttt{WITNESS} and \texttt{UNRESOLVED} are treated conservatively as not excluded.
+
+The endpoint procedure runs in two stages:
 \begin{enumerate}[nosep,leftmargin=1.6em]
-  \item \emph{Pointwise bisection:} bisect $\gamma(x; \mu) > \alpha$ on $[L_{\mathrm{G}}, \min(\hat\mu, L_{\mathrm{G}}^{(\min(2.5\alpha,\, 0.5))})]$ to width $\mathrm{tol}$ (falling back to $\hat\mu$ if the upper bracket is rejected), using warm-started projected gradient ascent on \eqref{eq:grad} followed by best-first branch-and-bound with $\mathrm{UB}_1$ early exit and $\UBLMI$ + face collapse.
-  \item \emph{Leftmost-first continuous-$\mu$ sweep:} push $[L_{\mathrm{G}}, L_{\mathrm{bisect}}]$ onto a LIFO stack. Pop $[\mu_a, \mu_b]$ and run $\mu$-box branch-and-bound on $R_{\mathrm{sup}}([\mu_a, \mu_b])$. If certified $\le \alpha$, discard the entire interval. Otherwise, if $\mu_b - \mu_a \le \mathrm{tol}$, return $\mu_a$ immediately as the certified lower endpoint $L_{\mathrm{BG}}$; else split at $\mu_m = \frac12(\mu_a + \mu_b)$ and push $[\mu_m, \mu_b]$ before $[\mu_a, \mu_m]$ so the leftmost subinterval is always processed first.
+  \item \emph{Bracketed pointwise bisection:} verify an unexcluded upper bracket $h_{\mathrm{br}} \in [L_{\mathrm{G}}, U_{\mathrm{G}}]$ by testing candidates in order: $\min(\hat\mu, \max(L_{\mathrm{G}}, L_{\mathrm{G}}^{(\min(2.5\alpha, 0.5))}))$, $\hat\mu$, the equal-tail point $\mu_{\mathrm{eq}}$ where $p_{\mathrm{lo}}(x; \mu_{\mathrm{eq}}) = p_{\mathrm{hi}}(x; \mu_{\mathrm{eq}})$, and $\frac12(L_{\mathrm{G}} + U_{\mathrm{G}})$.
+  (Checking $\mu_{\mathrm{eq}}$ handles high-$\alpha$ asymmetric cases where $\hat\mu \notin A(x)$.)
+  If a valid upper bracket is found, bisect $[L_{\mathrm{G}}, h_{\mathrm{br}}]$ to width at most $\mathrm{tol}$, advancing the lower bracket $L_{\mathrm{bisect}}$ only on \texttt{EXCLUDED} verdicts.
+  If no candidate upper bracket is unexcluded, skip bisection and run Stage~2 directly on $[L_{\mathrm{G}}, U_{\mathrm{G}}]$ (returning $L_{\mathrm{G}}$ conservatively if the sweep is disabled or if the entire interval is excluded).
+  \item \emph{Leftmost-first continuous-$\mu$ sweep:} whenever $L_{\mathrm{bisect}} > L_{\mathrm{G}}$, push $[L_{\mathrm{G}}, L_{\mathrm{bisect}}]$ onto a LIFO stack without skipping narrow gaps of width at most $\mathrm{tol}$.
+  Pop $[\mu_a, \mu_b]$ and run $\mu$-box branch-and-bound on $R_{\mathrm{sup}}([\mu_a, \mu_b])$.
+  Discard $[\mu_a, \mu_b]$ only if the verdict is \texttt{EXCLUDED}.
+  Otherwise, if $\mu_b - \mu_a \le \mathrm{tol}$ or the floating point midpoint equals an endpoint, stop and return $\max(L_{\mathrm{G}}, \mu_a)$; else split at $\mu_m = \frac12(\mu_a + \mu_b)$ and push $[\mu_m, \mu_b]$ before $[\mu_a, \mu_m]$ so the leftmost subinterval is always processed first.
 \end{enumerate}
-Because any uncertified sliver of width $\le \mathrm{tol}$ returns its left endpoint $\mu_a$ and every interval strictly to the left of $\mu_a$ has already been certified $\le \alpha$, the returned lower endpoint satisfies $L_{\mathrm{BG}} \le \inf A(x)$ (and $L_{\mathrm{BG}} \ge L_{\mathrm{G}}$).
 
-\subsection{Implementation details and floating-point precision}\label{sec:impl}
+With the sweep enabled, in exact real arithmetic, provided every discarded subinterval satisfies Theorem~\ref{thm:islands}, whenever $A(x) \neq \emptyset$ the returned lower endpoint $L_{\mathrm{out}}$ satisfies $L_{\mathrm{G}}(x) \le L_{\mathrm{out}} \le \inf A(x)$, and in all cases $A(x) \subseteq [L_{\mathrm{out}}, U_{\mathrm{out}}] \subseteq \IG(x)$ (a conservative outer bound preserving coverage at least $1 - \alpha$).
+Because \texttt{UNRESOLVED} verdicts never discard a mean or mean interval, exhausted node budgets or small-box exits can only widen the returned interval conservatively toward $\IG(x)$.
+However, stopping at an unexcluded sliver of width at most $\mathrm{tol}$ does not bound the inner error $\inf A(x) - L_{\mathrm{out}}$: the superset $R_{\mathrm{sup}}([\mu_a, \mu_b])$ can fail to exclude a rejected sliver adjacent to a jump, causing $L_{\mathrm{out}}$ to sit more than $\mathrm{tol}$ below $\inf A(x)$ (Section~\ref{sec:exp_multik} gives explicit examples).
+Bounding inner endpoint accuracy requires bracketing $\inf A(x)$ between an excluded frontier on the left and a verified acceptance witness on the right.
 
-The solver consists of a standalone C99 shared library (\texttt{bg\_engine.c}) called through a thin Python module (\texttt{blaker\_gaffke.py}).
-Three implementation choices account for its speed:
-(a) for $n \le 101$, $\Pp_{p_c}(y)$ inside $\UBLMI$ is computed from precomputed power tables $p_{c,j}^c$ ($j < k$, $0 \le c \le n - 1$), and for $|\alpha_{\mathrm{tan}}| \le 0.5$ or $\beta \le 0.6$, the exponential and integral factors are bounded by certified degree-$4$ and degree-$3$ polynomials, avoiding $\exp$ and $\log$ calls on most strip points;
-(b) for $k = 5$ and $n \ge 10$, the root $4 \times 4 \times 4$ grid of $3$D cells is distributed across up to $8$ POSIX threads sharing the read-only boundary strip $\partial_1 R$ with atomic early termination whenever any thread finds a witness $f > \alpha$;
-(c) for Dirichlet tail probabilities we use a self-contained Bromwich saddlepoint quadrature \cite{gilpelaez1951,daniels1954,helstrom1978,abraham2026} with contour offset $c_{\min} = \min\bigl(0.5/\sqrt{\kappa''(0)},\, 0.25\,c_{\mathrm{pole}}\bigr)$ and phase-frequency panel caps $8/|\theta'(t)|$, achieving relative error below $4.6 \times 10^{-13}$ against \cite{abraham2026} across $216$ test problems up to $k = 100$ and $n = 10^5$.
+\subsection{Implementation details and exact vs.\ numerical boundary}\label{sec:impl}
 
-Lemmas~\ref{lem:staircase}--\ref{lem:lmi} and Theorems~\ref{thm:k2}--\ref{thm:islands} hold in exact real arithmetic, while the C99 implementation executes in IEEE-754 double precision without verified interval arithmetic or a proof assistant.
-To verify numerical soundness in practice, our test suite fuzzes $\UBLMI$ directly (forcing the LMI path on every box) across $1{,}480$ random fixed-$\mu$ and continuous-$\mu$ boxes across $k \in \{3, 4, 5\}$ and checks $18{,}812$ coordinate gradient intervals against exact evaluations, with zero violations above $10^{-10}$.
+The solver consists of a standalone C99 shared library (\texttt{bg\_engine.c}) called from a Python module (\texttt{blaker\_gaffke.py}) depending only on \texttt{numpy} and the Python standard library.
+Three implementation choices drive performance:
+(a) for $k \in \{4, 5\}$ and $n \le 101$, $\Pp_{p_c}(y)$ inside $\UBLMI$ is computed from precomputed power tables $p_{c,j}^c$, and for $|\alpha_{\mathrm{tan}}| \le 0.5$ or $0 \le \beta \le 0.6$, the exponential and integral factors are bounded by degree-4 and degree-3 polynomials valid on those domains;
+(b) for $k = 5$ and $n \ge 10$, the root $4 \times 4 \times 4$ grid of $3$D cells is distributed across up to $8$ POSIX threads sharing the read-only boundary strip $\partial_1 R$ with atomic early termination and exact shared node-budget accounting;
+(c) Dirichlet tail probabilities are evaluated via Bromwich saddlepoint quadrature \cite{gilpelaez1951,daniels1954,helstrom1978,abraham2026} with contour offset $c_{\min} = \min\bigl(0.5/\sqrt{\kappa''(0)},\, 0.25\,c_{\mathrm{pole}}\bigr)$ and phase-frequency panel caps $8/|\theta'(t)|$.
+
+Theorems~\ref{thm:k2}--\ref{thm:islands} and Lemmas~\ref{lem:staircase}--\ref{lem:lmi} hold in exact real arithmetic.
+The C99 and Python software executes in IEEE-754 double precision without interval-arithmetic verification of internal quadrature or floating-point sums.
+To prevent inward rounding of reported endpoints on extreme scales (such as adjacent floating-point support values $1$ and $1 + 2^{-52}$, or very small $\alpha = 10^{-14}$, both covered by regression tests), \texttt{gaffke\_ci} bisects on the support scale (rescaled to the unit interval if the range overflows) and returns outward brackets (\texttt{lo} for lower limits, \texttt{hi} for upper limits), while \texttt{blaker\_gaffke\_ci} solves the upper endpoint symmetrically via reflection to avoid $1 - u$ cancellation and maps $[0, 1]$ back to $[v_{\min}, v_{\max}]$ using exact rational arithmetic with outward rounding to the nearest enclosing IEEE-754 double.
+For three to five categories the Blaker solver rejects supports whose distinct values coincide in either normalized orientation. It retains every positive mean range in the integral bound, including widths below $10^{-15}$. We tested the implementation numerically. Across $1{,}480$ random fixed-$\mu$ and continuous-$\mu$ boxes ($k \in \{3, 4, 5\}$) with $\UBLMI$ forced on every box and $18{,}812$ coordinate gradient-interval checks, the measured maximum upper-bound excess is $0.000$ and the measured maximum gradient-interval excess is $0.000$.
+For the standalone special functions, \texttt{reg\_betainc} achieves a maximum absolute discrepancy of $7.26 \times 10^{-14}$ against \texttt{scipy.special.betainc} across $209$ cases ($n \le 500$).
+For \texttt{gaffke\_ci}, we compared 216 cases against the Python implementation of Abraham \cite{abraham2026} (revision \texttt{e9deea2}) using \texttt{--parity}. The largest scaled endpoint difference $\max(|L-L'|,|U-U'|)/\max(1,v_{\max}-v_{\min})$ was below $4.6\times10^{-13}$. This comparison does not measure relative error in tail probabilities.
 
 % ============================================================================
 \section{Empirical comparison and runtime}\label{sec:exp}
 
-All tables and figures below are produced by a single script (\texttt{paper/reproduce.py}) using full outcome enumeration on exact simplex lattices.
+All computed numbers, tables, independent rational checks, and figures below are generated by \texttt{paper/reproduce.py}.
+Reported minimum coverages are minima over the specified simplex lattices.
 
 \subsection{Direct comparison with Abraham (2026)}
 
-Table~\ref{tab:louis} directly extends Table~1 of Abraham \cite{abraham2026} on $k = 3$, $v = (0, \frac12, 1)$, $\alpha = 0.05$, and the identical $3{,}321$-point simplex lattice (resolution $80$, boundary included).
-Our standalone Gaffke baseline reproduces Abraham's published numbers to all reported digits.
-At every sample size ($n = 5, 10, 30$), Blaker--Gaffke keeps minimum coverage at least $0.950$ while cutting mean expected width relative to Gaffke by $12.7\%$ ($n = 5$), $10.0\%$ ($n = 10$), and $7.4\%$ ($n = 30$).
-Blaker--Gaffke is also shorter on average than the invalid Student $t$ interval at all three sample sizes ($0.566$ vs.\ $0.619$, $0.425$ vs.\ $0.451$, and $0.248$ vs.\ $0.251$), whereas Student $t$ drops to $6.1\%$--$31.4\%$ minimum coverage.
-The same pattern holds on the other designs of \cite{abraham2026}:
+Table~\ref{tab:louis} extends Table~1 of Abraham \cite{abraham2026} on $k = 3$, $v = (0, \frac12, 1)$, $\alpha = 0.05$, and the identical $3{,}321$-point simplex lattice (resolution $80$, boundary included).
+The Blaker--Gaffke and Gaffke rows are computed directly here; the remaining eight rows (marked $\dagger$) are imported verbatim from Table~1 of \cite{abraham2026} for reference.
+Our standalone Gaffke routine matches Abraham's published values to all reported digits.
+At every sample size ($n = 5, 10, 30$), Blaker--Gaffke keeps lattice minimum coverage at least $0.950$ while cutting lattice-averaged expected width relative to Gaffke by $12.7\%$ ($n = 5$), $10.0\%$ ($n = 10$), and $7.4\%$ ($n = 30$).
+Across all three sample sizes, Blaker--Gaffke is also shorter on average than the Student $t$ interval ($0.566$ vs.\ $0.619$, $0.425$ vs.\ $0.451$, and $0.248$ vs.\ $0.251$).
+The same pattern holds on the other discrete designs of \cite{abraham2026}:
 \begin{itemize}[nosep,leftmargin=1.6em]
-  \item On skewed $k = 3$, $v = (0, 0.1, 1)$ ($3{,}321$ lattice points): at $n = 10$, Blaker--Gaffke achieves minimum coverage $0.9500$ and mean width $0.4496$ ($-8.8\%$ vs.\ Gaffke's $0.4929$, and shorter than Student $t$'s $0.4688$); at $n = 30$, minimum coverage $0.9500$ and mean width $0.2681$ ($-6.4\%$ vs.\ Gaffke's $0.2864$, and shorter than Student $t$'s $0.2710$).
-  \item On $k = 5$, $v = (0, \frac14, \frac12, \frac34, 1)$ ($4{,}845$ lattice points, resolution $16$): at $n = 5$ ($M = 126$ outcomes), minimum coverage $0.9512$ and mean width $0.5351$ ($-13.9\%$ vs.\ Gaffke's $0.6217$, vs.\ Student $t$'s $0.6169$); at $n = 10$ ($M = 1{,}001$ outcomes), minimum coverage $0.9511$ and mean width $0.3957$ ($-10.5\%$ vs.\ Gaffke's $0.4419$, vs.\ Student $t$'s $0.4167$).
+  \item On skewed $k = 3$, $v = (0, 0.1, 1)$ ($3{,}321$ lattice points): at $n = 10$, Blaker--Gaffke achieves lattice minimum coverage $0.9500$ and mean width $0.4496$ ($-8.79\%$ vs.\ Gaffke's $0.4929$); at $n = 30$, minimum coverage $0.9500$ and mean width $0.2681$ ($-6.37\%$ vs.\ Gaffke's $0.2864$).
+  \item On $k = 5$, $v = (0, \frac14, \frac12, \frac34, 1)$ ($4{,}845$ lattice points, resolution $16$): at $n = 5$ ($M = 126$ outcomes), minimum coverage $0.9512$ and mean width $0.5351$ ($-13.92\%$ vs.\ Gaffke's $0.6217$); at $n = 10$ ($M = 1{,}001$ outcomes), minimum coverage $0.9511$ and mean width $0.3957$ ($-10.45\%$ vs.\ Gaffke's $0.4419$).
 \end{itemize}
 
 \begin{table}[t]
   \centering
   \small
   \input{table_louis.tex}
-  \caption{Exact coverage and mean expected width on $k = 3$, $v = (0, \frac12, 1)$, $\alpha = 0.05$, evaluated by full outcome enumeration on the $3{,}321$-point simplex lattice of Abraham \cite{abraham2026}. Methods above the rule maintain nominal $0.95$ coverage ($^{*}$Betting uses $8$ random orders and grid step $10^{-3}$ as in \cite{abraham2026}); methods below fail coverage. Blaker--Gaffke is strictly contained in Gaffke on every outcome and is narrower on average than Student $t$ at every $n$.}
+  \caption{Lattice minimum coverage and mean expected width on $k = 3$, $v = (0, \frac12, 1)$, $\alpha = 0.05$, evaluated by full outcome enumeration on the $3{,}321$-point simplex lattice of Abraham \cite{abraham2026}. Blaker--Gaffke and Gaffke (which coincides identically with Ming et al.\ Proposition~4.5 on this support) are computed by \texttt{paper/reproduce.py}; rows marked $\dagger$ are imported from Table~1 of \cite{abraham2026}. Methods above the rule possess finite-sample validity theorems ($^{*}$Abraham evaluates hedged betting averaged over $8$ random trial orders on a $10^{-3}$ grid, yielding $0.946$ at $n = 30$); methods below lack finite-sample guarantees.}
   \label{tab:louis}
 \end{table}
 
-\subsection{Multi-$k$, multi-$\alpha$ verification and worked example}
+\subsection{Direct comparison with Ming et al.\ (2026) Proposition 4.5}
 
-Table~\ref{tab:multik} summarizes $15$ exact full-enumeration configurations spanning $k \in \{2, 3, 4, 5\}$ and $\alpha \in \{0.10, 0.05, 0.01\}$.
-Across all $15$ designs ($2{,}160$ total outcomes evaluated), every outcome satisfies $\IBG(x) \subseteq \IG(x)$ with zero violation ($0.0$ maximum excess), every design achieves exact minimum coverage at least $1 - \alpha$, and mean expected width drops by $4.1\%$ to $16.8\%$.
-Larger nominal $\alpha$ and larger $k$ yield larger gains because Gaffke's equal-tail and continuous-support slacks grow with $k$.
-The island column confirms that disconnected Blaker acceptance islands occur frequently once $k \ge 3$: $36$ islands on $k = 4, n = 10$, $68$ on $k = 3, n = 30$, and $170$ on $k = 5, n = 10$.
+Ming et al.\ \cite[Section~4.5, Proposition~4.5]{ming2026} give an explicit strict refinement $\IM(x) \subseteq \IG(x)$ at the $95\%$ equal-tailed level ($q = \alpha/2 = 1/40$) that remains valid for every distribution on $[0, 1]$, continuous or discrete.
+For $n \ge 3$, let $m = n - 2$ and $a_n = \frac{163}{273} - \frac{1}{80m}$.
+Given order statistics $x_{(1)} \le x_{(2)} \le \dots \le x_{(n)}$ in $[0, 1]$, define
+\[
+  d_n(x) = \min\left\{\frac{x_{(1)}}{a_n},\; x_{(2)},\; \frac{x_{(n)}}{56}\right\},
+\]
+and set $L_{\mathrm{M}}(x) = \max\{L_{1/40}(x), d_n(x)\}$ and $U_{\mathrm{M}}(x) = \min\{U_{1/40}(x), 1 - d_n(1 - x)\}$.
+
+On every discrete design of Abraham \cite{abraham2026} tested above (as well as every $\alpha = 0.05$ design in Table~\ref{tab:multik}), $\IM$ leaves every endpoint unchanged ($0.000$ width reduction).
+The proof is elementary.
+At the lower endpoint, if $x_{(1)} = 0$ then $d_n(x) = 0 \le L_{1/40}(x)$, so the correction is zero.
+If $x_{(1)} > 0$, then $x_0 = 0$, so $v^\top P_- \ge x_{(1)}(1 - P_{-,0})$ where $1 - P_{-,0} \sim \Beta(n, 1)$ has $0.025$-quantile $0.025^{1/n}$; consequently $L_{1/40}(x) \ge x_{(1)} \cdot 0.025^{1/n}$.
+On all of these normalized supports, every positive support point is at least $0.1$ and $n \ge 3$, so $L_{1/40}(x) \ge 0.1 \cdot 0.025^{1/n} \ge 0.1 \cdot 0.025^{1/3} \approx 0.02924 > 1/56 \approx 0.01786 \ge x_{(n)} / 56 \ge d_n(x)$, giving $L_{\mathrm{M}}(x) = L_{1/40}(x)$.
+Reflecting $x \mapsto 1 - x$ (whose normalized supports also have smallest positive value at least $0.1$) yields $U_{\mathrm{M}}(x) = U_{1/40}(x)$ identically.
+
+Strict gains for Proposition~4.5 require distributions placing mass near $0$ (or $1$) on points well below $0.1$.
+To compare on a law where $\IM$ achieves strict shortening, we evaluate Ming et al.'s constructed three-point distribution $P_n$ \cite[Appendix~A.17]{ming2026}, which places probability $1/n$ at $a_n / 57$, $(n - 2)/n$ at $1 / 57$, and $1/n$ at $56 / 57$.
+To keep the outer support $[0, 1]$ identical across Gaffke, $\IM$, and $\IBG$ (without letting $\IBG$ shrink the known endpoints to $[a_n/57, 56/57]$), we pass $\IBG$ the five-point support $\{0, a_n/57, 1/57, 56/57, 1\}$.
+Table~\ref{tab:ming} reports exact enumeration results under $P_n$: $\IM$ strictly shortens the unique outcome with one draw at $a_n/57$, $n - 2$ draws at $1/57$, and one draw at $56/57$, reducing expected width by $16.13 \times 10^{-6}$ ($0.0020\%$) at $n = 3$, $2.51 \times 10^{-6}$ ($0.0004\%$) at $n = 5$, and $0.41 \times 10^{-6}$ ($0.0001\%$) at $n = 10$, whereas $\IBG$ reduces expected width by $8.05\%$, $8.54\%$, and $4.45\%$.
+The two refinements address distinct regimes: $\IM$ requires no discrete-support assumption and establishes theoretical inadmissibility of Gaffke over all distributions on $[0, 1]$, whereas $\IBG$ exploits the known finite support $v$ and two-sided Blaker calibration to deliver substantial practical length reductions.
 
 \begin{table}[t]
   \centering
   \small
+  \renewcommand{\arraystretch}{1.15}
+  \input{table_ming.tex}
+  \caption{Direct comparison of Gaffke ($\bar{W}_{\mathrm{G}}$), Ming et al.\ \cite[Proposition~4.5]{ming2026}, and Blaker--Gaffke ($\bar{W}_{\mathrm{BG}}$) at $\alpha = 0.05$. On Ming et al.'s constructed laws $P_n$, $\IBG$ uses the five-point support $\{0, a_n/57, 1/57, 56/57, 1\}$ so all three methods share the same range $[0, 1]$.}
+  \label{tab:ming}
+\end{table}
+
+\subsection{Multi-\texorpdfstring{$k$}{k}, multi-\texorpdfstring{$\alpha$}{alpha} verification, adjustment audit, and worked example}\label{sec:exp_multik}
+
+Table~\ref{tab:multik} summarizes $15$ full-enumeration designs ($2{,}160$ total outcome evaluations) spanning $k \in \{2, 3, 4, 5\}$ and $\alpha \in \{0.10, 0.05, 0.01\}$.
+Every outcome satisfies $\IBG(x) \subseteq \IG(x)$ with zero measured excess, every design achieves lattice minimum coverage at least $1 - \alpha$, and lattice-averaged expected width drops by $4.09\%$ to $16.80\%$.
+
+The \texttt{Adj.} column counts endpoints where the continuous-$\mu$ sweep moved the returned endpoint outward from the pointwise bisection estimate by more than $1.5\,\mathrm{tol}$.
+This metric measures conservative sweep adjustments, not verified disconnected islands: an adjustment can occur whenever the superset $R_{\mathrm{sup}}$ fails to exclude a rejected sliver near the main transition, without any accepted point inside the extension or any rejected separating gap.
+To quantify this distinction directly, we audited all $8$ flagged endpoints in the $k = 3$, $n = 10$, $v = (0, \frac12, 1)$, $\alpha = 0.05$ row using independent exact rational Bernstein bounds over the full extension between the sweep and bisection endpoints.
+Exactly $2$ of the $8$ adjustments are the symmetric pair $(5, 1, 4)$ and $(4, 1, 5)$, which contain the independently verified island of Figure~\ref{fig:island}.
+The other $6$ adjustments are the three symmetric pairs $(1, 9, 0)/(0, 9, 1)$, $(0, 6, 4)/(4, 6, 0)$, and $(0, 3, 7)/(7, 3, 0)$, where exact rational upper bounds on $\gamma$ over the entire adjusted extension are at most $0.048905$, $0.031371$, and $0.033041$, confirming that none of those six extensions contains an accepted point.
+The $170$ adjustments reported for $k = 5, n = 10$ likewise count sweep adjustments and remain unverified as islands.
+
+\begin{table}[t]
+  \centering
+  \small
+  \renewcommand{\arraystretch}{1.15}
   \input{table_multik.tex}
-  \caption{Full-enumeration verification across $k \in \{2, 3, 4, 5\}$ and $\alpha \in \{0.10, 0.05, 0.01\}$. $M = \binom{n+k-1}{k-1}$ is the total number of outcomes; $\mathrm{Cov}_{\mathrm{BG}}$ and $\mathrm{Cov}_{\mathrm{G}}$ are exact minimum coverages over the simplex lattice ($501$, $3{,}321$, $2{,}925$, and $4{,}845$ points for $k = 2, 3, 4, 5$); $\bar{W}$ is lattice-averaged expected width; Isl.\ counts certified acceptance islands; Med.\ ms is median runtime per CI.}
+  \caption{Full-enumeration verification across $k \in \{2, 3, 4, 5\}$ and $\alpha \in \{0.10, 0.05, 0.01\}$. $M = \binom{n+k-1}{k-1}$ is the total number of outcomes; $\mathrm{Cov}_{\mathrm{BG}}$ and $\mathrm{Cov}_{\mathrm{G}}$ are minimum coverages over the simplex lattice ($501$, $3{,}321$, $2{,}925$, and $4{,}845$ points for $k = 2, 3, 4, 5$); $\bar{W}$ is lattice-averaged expected width; Adj.\ counts endpoints shifted outward by more than $1.5\,\mathrm{tol}$ during the continuous-$\mu$ sweep (conservative adjustments, not verified islands); Med.\ ms is median runtime per CI.}
   \label{tab:multik}
 \end{table}
 
 As a concrete example on a five-star rating scale $v = (1, 2, 3, 4, 5)$, suppose $n = 20$ users give counts $x = (1, 2, 4, 7, 6)$ (sample mean $3.75$).
-At $\alpha = 0.05$, the exact intervals are:
-Blaker--Gaffke $[3.112, 4.205]$ (width $1.093$, computed in $1.35$~s at tolerance $2 \times 10^{-4}$),
-Gaffke $[3.059, 4.249]$ (width $1.190$; Blaker--Gaffke is $8.2\%$ shorter and strictly nested inside it),
+At $\alpha = 0.05$, the intervals are:
+Blaker--Gaffke $[3.112, 4.205]$ (width $1.093$, computed at tolerance $2 \times 10^{-4}$),
+Gaffke and Ming et al.\ Proposition~4.5 $[3.059, 4.249]$ (width $1.190$; Blaker--Gaffke is $8.2\%$ shorter and nested inside it),
 Anderson $[2.539, 4.557]$ (width $2.018$),
 and Hoeffding $[2.535, 4.965]$ (width $2.429$).
-For comparison, the invalid Student $t$ interval is $[3.205, 4.295]$ (width $1.090$), almost identical in length to Blaker--Gaffke while lacking finite-sample coverage guarantees.
+For comparison, the Student $t$ interval is $[3.205, 4.295]$ (width $1.090$), nearly identical in length to Blaker--Gaffke while lacking finite-sample coverage guarantees.
 
 \subsection{Runtime scaling}
 
-Table~\ref{tab:runtime} and Figure~\ref{fig:runtime} report median wall-clock times on an Apple Silicon laptop for representative samples across $k = 2, 3, 4, 5$ at $\alpha = 0.05$, comparing pointwise bisection (\texttt{certify\_islands=False}) against full continuous-$\mu$ island certification (\texttt{certify\_islands=True}).
-Binary intervals ($k = 2$) take $0.2$~ms for any $n$; $k = 3$ runs in $12$ to $116$~ms up to $n = 200$; $k = 4$ runs in $50$ to $214$~ms up to $n = 40$; and $k = 5$ runs in $22$~ms ($n = 5$), $0.24$~s ($n = 15$), $0.86$~s ($n = 20$), and $4.2$~s ($n = 30$).
-Certifying continuous-$\mu$ islands roughly doubles runtime relative to pointwise bisection alone while guaranteeing zero missed islands.
+Table~\ref{tab:runtime} and Figure~\ref{fig:runtime} report wall-clock times (median of $3$ runs; single run for $k = 5, n \ge 25$) on an Apple Silicon laptop for representative samples across $k = 2, 3, 4, 5$ at $\alpha = 0.05$, comparing pointwise bisection (\texttt{certify\_islands=False}) against the full continuous-$\mu$ sweep (\texttt{certify\_islands=True}).
+These measurements include other workloads on the same machine. The binary solver uses the same algorithm in both columns. For larger supports, the additional work depends on how quickly the solver can exclude entire ranges of means. Timings refer to the displayed outcomes.
 
 \begin{table}[htbp]
   \centering
   \small
   \input{table_runtime.tex}
-  \caption{Certified Blaker--Gaffke wall-clock runtimes ($\alpha = 0.05$, default tolerances $10^{-4}$ for $k \le 3$, $3 \times 10^{-4}$ for $k = 4$, $5 \times 10^{-4}$ for $k = 5$). ``Point (ms)'' skips the continuous-$\mu$ island sweep; ``Certified (ms)'' runs the full leftmost-first certification.}
+  \caption{Blaker--Gaffke wall-clock runtimes ($\alpha = 0.05$, default tolerances $10^{-4}$ for $k \le 3$, $3 \times 10^{-4}$ for $k = 4$, $5 \times 10^{-4}$ for $k = 5$). ``Point (ms)'' skips the continuous-$\mu$ sweep; ``Full sweep (ms)'' runs the complete leftmost-first exclusion sweep.}
   \label{tab:runtime}
 \end{table}
 
-\begin{figure}[htbp]
+\begin{figure}[t]
   \centering
   \includegraphics[width=0.84\linewidth]{fig_runtime.pdf}
-  \caption{Certified Blaker--Gaffke wall-clock runtime across $k \in \{2, 3, 4, 5\}$ and $n$ at $\alpha = 0.05$ (data from Table~\ref{tab:runtime}).}
+  \caption{Blaker--Gaffke wall-clock runtime across $k \in \{2, 3, 4, 5\}$ and $n$ at $\alpha = 0.05$ (data from Table~\ref{tab:runtime}).}
   \label{fig:runtime}
 \end{figure}
 
-\FloatBarrier
 % ============================================================================
-\section{Scope and when to use plain Gaffke}\label{sec:scope}
+\section{Scope, asymptotic qualification, and when to use plain Gaffke}\label{sec:scope}
 
-Because Gaffke's interval is asymptotically efficient \cite{ming2026}, any strict improvement over Gaffke must vanish as $n \to \infty$.
-Figure~\ref{fig:width} tracks expected width reduction under uniform $p = (1/k, \dots, 1/k)$ at $\alpha = 0.05$: savings start at $8.3\%$ ($k = 2$) and $14.2\%$--$14.6\%$ ($k = 3, 4, 5$) at $n = 5$, decline to $5.3\%$--$8.1\%$ at $n = 20$, and reach $1.6\%$--$2.4\%$ by $n = 200$.
-At the same time, the dimension of the simplex slice $S(\mu)$ grows as $k - 2$, making exact global optimization increasingly expensive as $k$ and $n$ grow.
+For i.i.d.\ data with variance $\sigma^2>0$, Ming et al.\ \cite[Theorem~5.1 and Corollary~5.2]{ming2026} show that $\sqrt{n}(U_{\mathrm{G}}-L_{\mathrm{G}})\to 2\sigma z_{1-\alpha/2}$ almost surely. Equal tails minimize this limiting constant among fixed positive tail allocations.
+This result concerns Gaffke intervals with fixed tail allocations. It leaves the limiting relative gain of the discrete calibration open. Containment bounds the absolute gain by the width of the Gaffke interval, which tends to zero.
+
+Outside the positive-variance regime, absolute width savings still vanish as $O(1/n)$, but relative savings need not vanish.
+Consider Bernoulli data with success probability $1$ ($\sigma^2 = 0$), where every sample consists solely of successes ($x = (0, n)$) and $\alpha = 0.05$.
+Write a candidate mean as $\mu = 1 - \lambda / n$, and let $Y \sim \Bin(n, \lambda / n)$ count failures.
+Gaffke's lower endpoint satisfies $n(1 - L_{\mathrm{G}}) = n(1 - 0.025^{1/n}) \to \log 40 \approx 3.6889$.
+For $\lambda \in [3.6, \log 40]$, by monotonicity and the Poisson limits $\Pp(\mathrm{Pois}(3.6) \ge 8) = 0.030789 > 0.027324 = \Pp(\mathrm{Pois}(3.6) = 0)$, we have $\Pp(Y \ge 8) > \Pp(Y = 0)$ uniformly over $[3.6, \log 40]$ for all sufficiently large $n$.
+Hence the Blaker rejection probability is eventually bounded above by $\Pp(Y = 0) + \Pp(Y \ge 9)$, whose limit using opposite endpoints of $[3.6, \log 40]$ is $0.027324 + 0.013465 = 0.040789 < 0.05$.
+All $\lambda \in [3.6, \log 40]$ are therefore excluded for sufficiently large $n$, giving a limiting inferior relative saving of at least $1 - 3.6 / \log 40 \approx 2.41\%$ (numerically $3.72\%$ at $n = 5{,}000$, where $n W_{\mathrm{BG}} = 3.5503$ vs.\ $n W_{\mathrm{G}} = 3.6875$).
+
+Figure~\ref{fig:width} tracks expected width reduction at $\alpha = 0.05$ under the positive-variance uniform law $p = (1/k, \dots, 1/k)$ over the tested sample sizes: exact enumeration for $k = 2$ ($n \le 200$), and paired Monte Carlo estimates with $\pm 1.96\,\mathrm{SE}$ error bars for $k = 3$ ($n_{\mathrm{MC}} = 200$, $n \le 200$), $k = 4$ ($n_{\mathrm{MC}} = 100$ for $n \le 20$ and $n_{\mathrm{MC}} = 60$ for $n = 30, 40$), and $k = 5$ ($n_{\mathrm{MC}} = 60$ for $n \le 15$, $n_{\mathrm{MC}} = 40$ at $n = 20$, and $n_{\mathrm{MC}} = 30$ at $n = 30$).
+Savings start at $8.31\%$ ($k = 2$) and $14.46\%$ to $15.36\%$ ($k = 3, 4, 5$, SE $0.23\%$ to $0.28\%$) at $n = 5$, decline to $5.30\%$ ($k = 2$) and $6.85\%$ to $8.13\%$ ($k = 3, 4, 5$, SE $0.19\%$ to $0.23\%$) at $n = 20$, and reach $5.24\%$ (SE $0.13\%$) at $k = 4, n = 40$, $5.39\%$ (SE $0.19\%$) at $k = 5, n = 30$, and $1.60\%$ ($k = 2$) and $2.43\%$ (SE $0.03\%$, $k = 3$) at $n = 200$.
+At the same time, the dimension of the simplex slice $S(\mu)$ grows as $k - 2$, increasing optimization cost rapidly with $k$ and $n$.
 
 \begin{figure}[htbp]
   \centering
   \includegraphics[width=0.84\linewidth]{fig_width_vs_n.pdf}
-  \caption{Expected width reduction of Blaker--Gaffke relative to Gaffke under uniform $p = (1/k, \dots, 1/k)$ at $\alpha = 0.05$ (exact enumeration for $k = 2$; Monte Carlo samples for $k \ge 3$).}
+  \caption{Expected width reduction of Blaker--Gaffke relative to Gaffke under uniform $p = (1/k, \dots, 1/k)$ at $\alpha = 0.05$. Values at $k = 2$ use binomial enumeration; values for $k \ge 3$ are paired Monte Carlo estimates with $\pm 1.96\,\mathrm{SE}$ error bars ($n_{\mathrm{MC}} = 200$ for $k = 3$; $60$ to $100$ for $k = 4$; $30$ to $60$ for $k = 5$). Results at $n = 200$ cover $k = 2$ and $k = 3$ only.}
   \label{fig:width}
 \end{figure}
 
-This gives a clear practical rule:
+These trade-offs define clear practical guidance:
 \begin{itemize}[nosep,leftmargin=1.6em]
-  \item \emph{Use Blaker--Gaffke} when data lie on a known discrete scale with $k \in \{2, 3, 4, 5\}$ values and $n$ is small to moderate (roughly $n \le 200$ for $k \le 3$, $n \le 40$ for $k = 4$, and $n \le 30$ for $k = 5$), where width reductions of $4\%$ to $17\%$ are substantial and runtimes stay under a few seconds.
-  \item \emph{Use plain Gaffke} \cite{abraham2026} for continuous bounded data, discrete scales with $k \ge 6$ distinct values, or large sample sizes ($n \gg 100$), where discrete two-sided savings are below $2\%$ and plain Gaffke runs in less than a millisecond for any $(k, n)$.
+  \item \emph{Use Blaker--Gaffke} when observations lie on a known discrete scale with $k \in \{2, 3, 4, 5\}$ distinct values and small to moderate sample sizes (within our tested regimes: up to $n = 200$ for $k \le 3$, $n = 40$ for $k = 4$, and $n = 30$ for $k = 5$), when the observed gains justify the computation time.
+  \item \emph{Use plain Gaffke} \cite{abraham2026} for continuous bounded data, discrete scales with $k \ge 6$ distinct values, or large interior samples when the lower cost of Gaffke's $O(k N)$ saddlepoint routine matters.
 \end{itemize}
 
+\FloatBarrier
 % ============================================================================
 \section{Software and reproducibility}\label{sec:software}
 
-The repository (\url{https://github.com/H0rowitz/blaker-gaffke}, MIT license) contains:
+The accompanying codebase (MIT license) contains:
 \begin{itemize}[nosep,leftmargin=1.6em]
-  \item \texttt{bg\_engine.c} and \texttt{blaker\_gaffke.py}: standalone C99 engine and Python interface depending only on \texttt{numpy} and the Python standard library (no \texttt{scipy} or external \texttt{gaffke} package required);
-  \item \texttt{test\_blaker\_gaffke.py}: edge-case, concurrency, forced-$\UBLMI$ fuzzing, exact-coverage, and optional external-parity suite;
-  \item \texttt{paper/reproduce.py}: script that regenerates every table, numerical example, and figure in this paper from scratch.
+  \item \texttt{bg\_engine.c} and \texttt{blaker\_gaffke.py}: standalone C99 engine and Python interface depending only on \texttt{numpy} and the Python standard library;
+  \item \texttt{test\_blaker\_gaffke.py}: validation, floating-point edge cases, adversarial tri-state regression tests (covering both child branches on the last pending box, small-box exits, exhausted node budgets, and the continuous-$\mu$ sweep on narrow brackets), forced-$\UBLMI$ fuzzing with instrumented maxima, $15$-config exhaustive lattice checks, and optional external parity checks;
+  \item \texttt{paper/reproduce.py} computes the new numerical results and rational checks, includes the published comparison rows in Table~\ref{tab:louis}, and generates the tables and figures. The plots require Matplotlib.
 \end{itemize}
 The Python module exports both \texttt{blaker\_gaffke\_ci} (for $k \le 5$, with $n \le 256$ when $k \ge 3$) and a standalone \texttt{gaffke\_ci} (for arbitrary $k \ge 1$ and $n \ge 0$), each taking arguments \texttt{(counts, values, alpha)}.
-The standalone Gaffke routine agrees with \cite{abraham2026} to within $4.6 \times 10^{-13}$ of the value range.
 
 \FloatBarrier
 \begin{thebibliography}{15}
@@ -517,11 +677,11 @@ The standalone Gaffke routine agrees with \cite{abraham2026} to within $4.6 \tim
 \bibitem{gilpelaez1951} J.~Gil-Pelaez. Note on the inversion theorem. \emph{Biometrika}, 38(3--4):481--482, 1951.
 \bibitem{helstrom1978} C.~W.~Helstrom. Approximate evaluation of detection probabilities in radar and optical communications. \emph{IEEE Transactions on Aerospace and Electronic Systems}, 14(4):630--640, 1978.
 \bibitem{hoeffding1963} W.~Hoeffding. Probability inequalities for sums of bounded random variables. \emph{Journal of the American Statistical Association}, 58(301):13--30, 1963.
-\bibitem{klaschka2010} J.~Klaschka. On calculation of Blaker's binomial confidence limits. In \emph{Proceedings of COMPSTAT'2010}, pages 100--109, Physica-Verlag/Springer, 2010.
-\bibitem{lmt2019} E.~Learned-Miller and P.~S.~Thomas. A new confidence interval for the mean of a bounded random variable. arXiv:1905.06208, 2019.
+\bibitem{klaschka2010} J.~Klaschka. On calculation of Blaker's binomial confidence limits. In \emph{COMPSTAT'2010: Book of Abstracts}, page 406, Paris, 2010.
+\bibitem{lmt2019} E.~Learned-Miller and P.~S.~Thomas. A new confidence interval for the mean of a bounded random variable. arXiv:1905.06208v2, 2020.
 \bibitem{maurer2009} A.~Maurer and M.~Pontil. Empirical Bernstein bounds and sample variance penalization. In \emph{Proceedings of COLT}, 2009.
-\bibitem{ming2026} J.~Ming, A.~Ramdas, Y.~Shen, R.~Wang and I.~Waudby-Smith. Gaffke's confidence interval for the mean of bounded data is inadmissible but asymptotically efficient. arXiv:2607.18661, 2026.
-\bibitem{vlassis2026} N.~Vlassis and P.~S.~Thomas. An exact distribution-free test for means of nonnegative random variables. arXiv:2607.08415, 2026.
+\bibitem{ming2026} J.~Ming, A.~Ramdas, Y.~Shen, R.~Wang, and I.~Waudby-Smith. A triply efficient finite-sample confidence interval for bounded means. arXiv:2607.18661v2, 2026.
+\bibitem{vlassis2026} N.~Vlassis and P.~S.~Thomas. An exact distribution-free test for means of nonnegative random variables. arXiv:2607.08415v2, 2026.
 \bibitem{wsr2024} I.~Waudby-Smith and A.~Ramdas. Estimating means of bounded random variables by betting. \emph{Journal of the Royal Statistical Society, Series B}, 86(1):1--27, 2024.
 \end{thebibliography}
 
