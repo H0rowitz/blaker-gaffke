@@ -7,7 +7,7 @@ Certified exact **Blaker–Gaffke** two-sided confidence intervals for the mean 
 - **Shorter on discrete scales:** On `k = 2, 3, 4, 5` buckets (binary, NPS −1/0/+1, 4-point rubrics, 1–5 star ratings) and small-to-moderate `n`, cuts expected interval width by **6–17%** vs equal-tail Gaffke (reducing identically to Blaker's 2000 binomial interval at `k = 2`).
 - **Self-contained:** Single C99 shared library ([bg_engine.c](bg_engine.c)) + Python wrapper ([blaker_gaffke.py](blaker_gaffke.py)) requiring only `numpy` and Python stdlib (no `scipy`, no external `gaffke` dependency).
 
-See [THEORY.md](THEORY.md) for the theorems, proofs, and Log-Concave Integral MVT (`UB_LMI`) certification lemmas.
+See [paper/main.pdf](paper/main.pdf) ([paper/main.tex](paper/main.tex)) for the full paper and proofs, or [THEORY.md](THEORY.md) for a compact plain-Unicode summary. To regenerate every paper table and figure from scratch, run `python3 paper/reproduce.py`.
 
 ## Build
 
