@@ -1,27 +1,29 @@
-"""Certified Exact Blaker–Gaffke and Gaffke Confidence Intervals for Discrete Bounded Means.
+"""Blaker-Gaffke and Gaffke confidence intervals for discrete bounded means.
 
-Self-contained Python + C99 (`bg_engine.so`) engine with zero external statistical dependencies
-(only `numpy` and Python stdlib):
-  - `gaffke_ci`: exact Gaffke confidence interval for any k >= 1 buckets and any n >= 0.
-  - `blaker_gaffke_ci`: certified exact Blaker–Gaffke confidence interval for k in {2, 3, 4, 5}:
-      * k = 2: exact Klaschka–Blaker (2000) binomial interval (any n >= 1, zero grid scan).
-      * k = 3, 4, 5: C99 monotone staircase + singularity-free gradient + Log-Concave Integral
-        MVT (UB_LMI) branch-and-bound + monotone face collapse + leftmost-first continuous-mu
-        Blaker island certification (n <= 256).
+Self-contained Python and C99 (`bg_engine.so`) implementation depending only on
+`numpy` and the Python standard library:
+  - `gaffke_ci`: Gaffke confidence interval for any k >= 1 buckets and any n >= 0.
+  - `blaker_gaffke_ci`: Blaker-calibrated Gaffke confidence interval for k in {1, 2, 3, 4, 5}:
+      * k = 2: Klaschka-Blaker (2000, 2010) binomial solver (any n >= 1, no grid scan).
+      * k = 3, 4, 5: C99 monotone staircases, Pascal-triangle and mode-anchored UB_1 bounds,
+        Log-Concave Integral MVT (UB_LMI) branch-and-bound with gradient-interval face collapse,
+        explicit tri-state exclusion/witness/unresolved verdicts, and leftmost-first
+        continuous-mu exclusion sweep (n <= 256).
 
-Mathematical guarantees:
-  1. Coverage >= 1 - alpha for EVERY discrete distribution p in Delta_k.
-  2. Strict subset of Gaffke: [L_BG, U_BG] subseteq [L_Gaffke, U_Gaffke] for EVERY sample.
-  3. Zero missed Blaker islands on k = 2, 3, 4, 5.
+The underlying mathematical theorems (exact finite-sample coverage >= 1 - alpha for every
+p in Delta_k and pointwise containment I_BG(x) subseteq I_G(x)) hold in exact real arithmetic.
+This library executes in IEEE-754 double precision with outward endpoint bracketing and
+outward affine rescaling back to the original support.
 """
 
 from __future__ import annotations
 
 import ctypes
-import math
-import time
 from dataclasses import dataclass
+from fractions import Fraction
+import math
 from pathlib import Path
+import time
 
 import numpy as np
 
@@ -29,7 +31,13 @@ import numpy as np
 # shortcut: MAX_PASCAL_N = 256 for k in {3,4,5}, raise table size or fall back to gaffke_ci when n > 256
 MAX_PASCAL_N = 256
 
-# ── Load standalone C99 engine ───────────────────────────────────────────────
+# Tri-state solver return codes matching bg_engine.c.
+BG_STATUS_ERROR = -1
+BG_STATUS_WITNESS = 0
+BG_STATUS_EXCLUDED = 1
+BG_STATUS_UNRESOLVED = 2
+
+# Load standalone C99 engine.
 
 _LIB = ctypes.CDLL(str(Path(__file__).parent / "bg_engine.so"))
 _cd = ctypes.c_double
@@ -109,11 +117,30 @@ def c_reg_betainc(a: float, b: float, x: float) -> float:
 
 
 def c_dirichlet_cdf_sf(a: np.ndarray, w: np.ndarray, y: float) -> tuple[float, float]:
+    """Return both inclusive tails. At a point mass both can equal one."""
     a_c = np.ascontiguousarray(a, dtype=np.float64)
     w_c = np.ascontiguousarray(w, dtype=np.float64)
     cdf, sf = _cd(0.0), _cd(0.0)
     _LIB.dirichlet_cdf_sf_c(len(a_c), _dp(a_c), _dp(w_c), float(y), ctypes.byref(cdf), ctypes.byref(sf))
     return float(cdf.value), float(sf.value)
+
+
+def _map_outward_lower(vmin: float, vmax: float, u: float | Fraction) -> float:
+    """Map u in [0, 1] to vmin + (vmax - vmin) * u, rounded downward in IEEE-754."""
+    if u <= 0.0:
+        return vmin
+    if u >= 1.0:
+        return vmax
+    exact = Fraction(vmin) + (Fraction(vmax) - Fraction(vmin)) * Fraction(u)
+    val = float(exact)
+    if Fraction(val) > exact:
+        val = math.nextafter(val, -math.inf)
+    return max(vmin, min(vmax, val))
+
+
+def _map_outward_upper_from_ref(vmin: float, vmax: float, u_ref: float | Fraction) -> float:
+    """Map reflected lower limit u_ref in [0, 1] to vmax - (vmax - vmin) * u_ref, rounded upward."""
+    return -_map_outward_lower(-vmax, -vmin, u_ref)
 
 
 def _validate_and_merge(counts, values, alpha: float, tol: float | None, *, require_int: bool):
@@ -149,19 +176,43 @@ def _validate_and_merge(counts, values, alpha: float, tol: float | None, *, requ
     return np.ascontiguousarray(cs, dtype=np.float64), np.ascontiguousarray(vs, dtype=np.float64)
 
 
+def _unit_support(values: np.ndarray) -> np.ndarray:
+    """Scale before entering the solver, even when the range exceeds binary64."""
+    lo, hi = float(values[0]), float(values[-1])
+    if lo == 0.0 and hi == 1.0:
+        return values
+    origin = Fraction(lo)
+    span = Fraction(hi) - origin
+    unit = np.array([float((Fraction(float(x)) - origin) / span) for x in values])
+    if np.any(unit[1:] <= unit[:-1]):
+        raise ValueError("distinct support values coincide after normalization in float64")
+    return unit
+
+
 def gaffke_ci(counts, values, alpha: float = 0.05, *, tol: float = 1e-12) -> dict[str, float]:
-    """Self-contained exact Gaffke confidence interval for any k >= 1 discrete buckets."""
+    """Self-contained Gaffke confidence interval for any k >= 1 discrete buckets."""
     cs, vs = _validate_and_merge(counts, values, float(alpha), float(tol), require_int=False)
+    vmin, vmax = float(vs[0]), float(vs[-1])
+    rescale = not math.isfinite(vmax - vmin)
+    if rescale:
+        vs = _unit_support(vs)
     lo, hi = _cd(0.0), _cd(0.0)
     rc = _LIB.gaffke_ci_c(len(vs), _dp(cs), _dp(vs), float(alpha), float(tol), ctypes.byref(lo), ctypes.byref(hi))
     if rc != 0:
         raise RuntimeError(f"gaffke_ci_c failed (rc={rc})")
+    if rescale:
+        return {
+            "lower": _map_outward_lower(vmin, vmax, lo.value),
+            "upper": _map_outward_upper_from_ref(vmin, vmax, 1 - Fraction(hi.value)),
+        }
     return {"lower": float(lo.value), "upper": float(hi.value)}
 
 
 def _gaffke_p_lo_hi(c: np.ndarray, v: np.ndarray, mu: float) -> tuple[float, float]:
-    a_lo = c.astype(np.float64); a_lo[0] += 1.0
-    a_hi = c.astype(np.float64); a_hi[-1] += 1.0
+    a_lo = c.astype(np.float64)
+    a_lo[0] += 1.0
+    a_hi = c.astype(np.float64)
+    a_hi[-1] += 1.0
     p_lo = (
         1.0 if mu >= 1.0 else
         (1.0 if (mu <= 0.0 and c[1:].sum() == 0) else
@@ -182,10 +233,11 @@ class Stats:
     prob_evals: int = 0
     ub_evals: int = 0
     cert_boxes: int = 0
-    islands_found: int = 0
+    sweep_adjustments: int = 0
+    unresolved_boxes: int = 0
 
 
-# ── Exact k = 2 (Klaschka–Blaker 2000 binomial interval, O(log(1/tol))) ──────
+# Binomial k = 2 solver (Klaschka-Blaker 2000, 2010; O(log n + log(1/tol))).
 
 
 def _binom_sf(x: int, n: int, p: float) -> float:
@@ -207,7 +259,7 @@ def _binom_cdf(k: int, n: int, p: float) -> float:
 
 
 def _blaker_lower_k2(x: int, n: int, alpha: float, tol: float, g_lo: float) -> float:
-    """Exact Blaker lower endpoint on [g_lo, 1] using quasiconvexity between jumps (Klaschka 2010)."""
+    """Blaker lower endpoint on [g_lo, 1] using quasiconvexity between jumps (Klaschka 2010)."""
     if x <= 0:
         return 0.0
     # Largest k0 < x with P_{g_lo}(X <= k0) <= P_{g_lo}(X >= x); always <= x - 2 since alpha < 1.
@@ -225,31 +277,28 @@ def _blaker_lower_k2(x: int, n: int, alpha: float, tol: float, g_lo: float) -> f
     # Unique jump point p_jump in [g_lo, 1] where P_p(X <= k_jump) == P_p(X >= x).
     # At p_jump, gamma(p_jump, x) = 2 * P_{p_jump}(X >= x) > alpha.
     a_j, b_j = g_lo, 1.0
-    j_tol = min(0.1 * tol, 1e-13)
-    for _ in range(64):
+    j_tol = min(0.1 * tol, 1e-13, 0.01 * alpha)
+    for _ in range(100):
         if b_j - a_j <= j_tol:
             break
-        m = 0.5 * (a_j + b_j)
+        m = a_j + 0.5 * (b_j - a_j)
         if m <= a_j or m >= b_j:
             break
         if _binom_cdf(k_jump, n, m) > _binom_sf(x, n, m):
             a_j = m
         else:
             b_j = m
-    p_jump = 0.5 * (a_j + b_j)
 
-    # Left limit at p_jump: f_{k0}(p_jump) = P_{p_jump}(X >= x) + P_{p_jump}(X <= k0).
-    # Because f_{k0} is quasiconvex on [g_lo, p_jump] with f_{k0}(g_lo) <= alpha:
-    #   - if f_{k0}(p_jump) <= alpha, then L_Blaker == p_jump (use lower bracket a_j for soundness);
-    #   - else f_{k0}(p) == alpha has a unique crossing in [g_lo, p_jump].
-    if _binom_sf(x, n, p_jump) + _binom_cdf(k0, n, p_jump) <= alpha:
+    # Stay on the left of the jump even when a continuous crossing is closer
+    # than the jump bracket's width.
+    if _binom_sf(x, n, a_j) + _binom_cdf(k0, n, a_j) <= alpha:
         return max(g_lo, a_j)
 
-    a_l, b_l = g_lo, p_jump
-    for _ in range(64):
+    a_l, b_l = g_lo, a_j
+    for _ in range(100):
         if b_l - a_l <= tol:
             break
-        m = 0.5 * (a_l + b_l)
+        m = a_l + 0.5 * (b_l - a_l)
         if m <= a_l or m >= b_l:
             break
         if _binom_sf(x, n, m) + _binom_cdf(k0, n, m) > alpha:
@@ -260,15 +309,17 @@ def _blaker_lower_k2(x: int, n: int, alpha: float, tol: float, g_lo: float) -> f
 
 
 def _blaker_k2(c0: int, c1: int, alpha: float, tol: float) -> tuple[float, float, float, float]:
+    """Return (lo, hi_ref, g_lo, g_hi_ref) in [0, 1], with hi_ref = 1 - hi computed directly."""
     n = c0 + c1
-    g = gaffke_ci([c0, c1], [0.0, 1.0], alpha=alpha)
-    g_lo, g_hi = g["lower"], g["upper"]
+    g_tol = min(1e-12, 0.01 * alpha, 0.1 * tol)
+    g_lo = gaffke_ci([c0, c1], [0.0, 1.0], alpha=alpha, tol=g_tol)["lower"]
+    g_hi_ref = gaffke_ci([c1, c0], [0.0, 1.0], alpha=alpha, tol=g_tol)["lower"]
     lo = _blaker_lower_k2(c1, n, alpha, tol, g_lo)
-    hi = 1.0 - _blaker_lower_k2(c0, n, alpha, tol, 1.0 - g_hi)
-    return max(g_lo, lo), min(g_hi, hi), g_lo, g_hi
+    hi_ref = _blaker_lower_k2(c0, n, alpha, tol, g_hi_ref)
+    return max(g_lo, lo), max(g_hi_ref, hi_ref), g_lo, g_hi_ref
 
 
-# ── Unified Certified Lower Endpoint Solver (k = 3, 4, 5) ────────────────────
+# Lower endpoint solver for k = 3, 4, 5.
 
 
 def _witnesses_polytope(v: np.ndarray, mu: float, hint: tuple[float, ...] | None) -> list[np.ndarray]:
@@ -276,7 +327,9 @@ def _witnesses_polytope(v: np.ndarray, mu: float, hint: tuple[float, ...] | None
     verts = []
     for i in range(k):
         if abs(v[i] - mu) < 1e-12:
-            e = np.zeros(k); e[i] = 1.0; verts.append(e)
+            e = np.zeros(k)
+            e[i] = 1.0
+            verts.append(e)
     for i in range(k):
         for j in range(i + 1, k):
             if v[i] < mu - 1e-12 and v[j] > mu + 1e-12:
@@ -297,6 +350,26 @@ def _witnesses_polytope(v: np.ndarray, mu: float, hint: tuple[float, ...] | None
     return [np.ascontiguousarray(col, dtype=np.float64) for col in cols]
 
 
+def _find_mu_eq(c: np.ndarray, v_c: np.ndarray, stats: Stats) -> float:
+    """Find the unique point where p_lo(c; mu) == p_hi(c; mu) via bisection."""
+    if c[1:].sum() == 0:
+        return 0.0
+    if c[:-1].sum() == 0:
+        return 1.0
+    lo, hi = 0.0, 1.0
+    for _ in range(52):
+        mid = lo + 0.5 * (hi - lo)
+        if mid <= lo or mid >= hi:
+            break
+        p_lo, p_hi = _gaffke_p_lo_hi(c, v_c, mid)
+        stats.dirichlet_calls += 2
+        if p_lo < p_hi:
+            lo = mid
+        else:
+            hi = mid
+    return lo + 0.5 * (hi - lo)
+
+
 def _solve_lower_certified(
     c: np.ndarray,
     v: np.ndarray,
@@ -308,18 +381,23 @@ def _solve_lower_certified(
     k = len(v)
     n = int(c.sum())
     mean = float(c @ v) / float(n)
-    g_lo = gaffke_ci(c, v, alpha=alpha)["lower"]
+    g_tol = min(1e-12, 0.01 * alpha, 0.1 * tol)
+    g_res = gaffke_ci(c, v, alpha=alpha, tol=g_tol)
+    g_lo, g_hi = g_res["lower"], g_res["upper"]
     if c[1:].sum() == 0:
         return 0.0, 0.0
 
     v_c = np.ascontiguousarray(v, dtype=np.float64)
     s = n + 1
     if k == 3:
-        a_buf = np.empty(s, dtype=np.int64); b_buf = np.empty(s, dtype=np.int64)
+        a_buf = np.empty(s, dtype=np.int64)
+        b_buf = np.empty(s, dtype=np.int64)
     elif k == 4:
-        a_buf = np.empty((s, s), dtype=np.int64); b_buf = np.empty((s, s), dtype=np.int64)
+        a_buf = np.empty((s, s), dtype=np.int64)
+        b_buf = np.empty((s, s), dtype=np.int64)
     else:
-        a_buf = np.empty((s, s, s), dtype=np.int64); b_buf = np.empty((s, s, s), dtype=np.int64)
+        a_buf = np.empty((s, s, s), dtype=np.int64)
+        b_buf = np.empty((s, s, s), dtype=np.int64)
 
     def trace(mu_lo: float, mu_hi: float, thr: float):
         if k == 3:
@@ -332,19 +410,19 @@ def _solve_lower_certified(
             raise RuntimeError(f"trace_staircases_k{k}_c failed (rc={dc})")
         stats.dirichlet_calls += int(dc)
 
-    def is_accepted(mu: float, hint):
+    def eval_point(mu: float, hint) -> tuple[int, tuple[float, ...] | None]:
         stats.mu_evals += 1
         p_lo, p_hi = _gaffke_p_lo_hi(c, v_c, mu)
         stats.dirichlet_calls += 2
         t_obs = min(p_lo, p_hi)
         if t_obs <= 0.5 * alpha:
-            return False, hint
+            return BG_STATUS_EXCLUDED, hint
         trace(mu, mu, t_obs)
         pe, ue = _ci(0), _ci(0)
         if k == 3:
             h0 = -1.0 if hint is None else hint[0]
             op1 = _cd(0.0)
-            acc = _LIB.certified_point_k3_c(
+            status = _LIB.certified_point_k3_c(
                 n, float(v[1]), mu, alpha, _ip(a_buf), _ip(b_buf),
                 h0, 4000, ctypes.byref(op1), ctypes.byref(pe), ctypes.byref(ue),
             )
@@ -352,7 +430,7 @@ def _solve_lower_certified(
         elif k == 4:
             w1, w2 = _witnesses_polytope(v_c, mu, hint)
             op1, op2 = _cd(0.0), _cd(0.0)
-            acc = _LIB.certified_point_k4_c(
+            status = _LIB.certified_point_k4_c(
                 n, float(v[1]), float(v[2]), mu, alpha, _ip(a_buf), _ip(b_buf),
                 _dp(w1), _dp(w2), len(w1), 25000,
                 ctypes.byref(op1), ctypes.byref(op2), ctypes.byref(pe), ctypes.byref(ue),
@@ -361,32 +439,34 @@ def _solve_lower_certified(
         else:
             w1, w2, w3 = _witnesses_polytope(v_c, mu, hint)
             op1, op2, op3 = _cd(0.0), _cd(0.0), _cd(0.0)
-            acc = _LIB.certified_point_k5_c(
+            status = _LIB.certified_point_k5_c(
                 n, float(v[1]), float(v[2]), float(v[3]), mu, alpha, _ip(a_buf), _ip(b_buf),
                 _dp(w1), _dp(w2), _dp(w3), len(w1), 60000,
                 ctypes.byref(op1), ctypes.byref(op2), ctypes.byref(op3), ctypes.byref(pe), ctypes.byref(ue),
             )
             new_hint = (float(op1.value), float(op2.value), float(op3.value))
-        if acc < 0:
-            raise RuntimeError(f"certified_point_k{k}_c failed (rc={acc})")
+        if status == BG_STATUS_ERROR:
+            raise RuntimeError(f"certified_point_k{k}_c failed (rc={status})")
         stats.prob_evals += pe.value
         stats.ub_evals += ue.value
-        return bool(acc), new_hint
+        if status == BG_STATUS_UNRESOLVED:
+            stats.unresolved_boxes += 1
+        return int(status), new_hint
 
-    def certify_box(a_m: float, b_m: float, hint):
+    def eval_mubox(a_m: float, b_m: float, hint) -> tuple[int, tuple[float, ...] | None]:
         stats.cert_boxes += 1
         p_lo_b, _ = _gaffke_p_lo_hi(c, v_c, b_m)
         _, p_hi_a = _gaffke_p_lo_hi(c, v_c, a_m)
         stats.dirichlet_calls += 2
         t_max = min(p_lo_b, p_hi_a)
         if t_max <= 0.5 * alpha:
-            return True, hint
+            return BG_STATUS_EXCLUDED, hint
         trace(a_m, b_m, t_max)
         pe, ue = _ci(0), _ci(0)
         if k == 3:
             h0 = -1.0 if hint is None else hint[0]
             oh = _cd(h0)
-            ok = _LIB.certify_mubox_k3_c(
+            status = _LIB.certify_mubox_k3_c(
                 n, float(v[1]), a_m, b_m, alpha, _ip(a_buf), _ip(b_buf),
                 h0, 600, ctypes.byref(oh), ctypes.byref(pe), ctypes.byref(ue),
             )
@@ -397,7 +477,7 @@ def _solve_lower_certified(
             w1 = np.ascontiguousarray(np.concatenate([w1, w1a]), dtype=np.float64)
             w2 = np.ascontiguousarray(np.concatenate([w2, w2a]), dtype=np.float64)
             op1, op2 = _cd(0.0), _cd(0.0)
-            ok = _LIB.certify_mubox_k4_c(
+            status = _LIB.certify_mubox_k4_c(
                 n, float(v[1]), float(v[2]), a_m, b_m, alpha, _ip(a_buf), _ip(b_buf),
                 _dp(w1), _dp(w2), len(w1), 8000,
                 ctypes.byref(op1), ctypes.byref(op2), ctypes.byref(pe), ctypes.byref(ue),
@@ -410,54 +490,83 @@ def _solve_lower_certified(
             w2 = np.ascontiguousarray(np.concatenate([w2, w2a]), dtype=np.float64)
             w3 = np.ascontiguousarray(np.concatenate([w3, w3a]), dtype=np.float64)
             op1, op2, op3 = _cd(0.0), _cd(0.0), _cd(0.0)
-            ok = _LIB.certify_mubox_k5_c(
+            status = _LIB.certify_mubox_k5_c(
                 n, float(v[1]), float(v[2]), float(v[3]), a_m, b_m, alpha, _ip(a_buf), _ip(b_buf),
                 _dp(w1), _dp(w2), _dp(w3), len(w1), 25000,
                 ctypes.byref(op1), ctypes.byref(op2), ctypes.byref(op3), ctypes.byref(pe), ctypes.byref(ue),
             )
             new_hint = (float(op1.value), float(op2.value), float(op3.value))
-        if ok < 0:
-            raise RuntimeError(f"certify_mubox_k{k}_c failed (rc={ok})")
+        if status == BG_STATUS_ERROR:
+            raise RuntimeError(f"certify_mubox_k{k}_c failed (rc={status})")
         stats.prob_evals += pe.value
         stats.ub_evals += ue.value
-        return bool(ok), new_hint
+        if status == BG_STATUS_UNRESOLVED:
+            stats.unresolved_boxes += 1
+        return int(status), new_hint
 
-    # Step 1: Bisection from tight Gaffke(2.5*alpha) seed
-    g2_lo = gaffke_ci(c, v, alpha=min(2.5 * alpha, 0.5))["lower"]
-    hi_br = min(mean, max(g_lo, g2_lo))
-    acc_hi, hint = is_accepted(hi_br, None)
-    if not acc_hi:
-        hi_br = mean
-        hint = None
-    lo_br = g_lo
+    # Step 1: Verify an upper bracket in [g_lo, g_hi], then bisect.
+    g2_lo = gaffke_ci(c, v, alpha=min(2.5 * alpha, 0.5), tol=g_tol)["lower"]
+    hi_br = None
+    hint = None
+    cands = [min(g_hi, max(g_lo, min(mean, max(g_lo, g2_lo)))), min(g_hi, max(g_lo, mean))]
+    tested: list[float] = []
+    for cand in cands:
+        if any(abs(cand - t) <= 1e-15 for t in tested):
+            continue
+        tested.append(cand)
+        st, hint_cand = eval_point(cand, None)
+        if st != BG_STATUS_EXCLUDED:
+            hi_br = cand
+            hint = hint_cand
+            break
 
-    while hi_br - lo_br > tol:
-        mid = 0.5 * (lo_br + hi_br)
-        acc, hint = is_accepted(mid, hint)
-        if acc:
-            hi_br = mid
-        else:
+    if hi_br is None:
+        mu_eq = min(g_hi, max(g_lo, _find_mu_eq(c, v_c, stats)))
+        for cand in (mu_eq, 0.5 * (g_lo + g_hi)):
+            if any(abs(cand - t) <= 1e-15 for t in tested):
+                continue
+            tested.append(cand)
+            st, hint_cand = eval_point(cand, None)
+            if st != BG_STATUS_EXCLUDED:
+                hi_br = cand
+                hint = hint_cand
+                break
+
+    # When all probes were excluded, search the full outer interval. An
+    # unresolved probe can still shorten the search conservatively.
+    if hi_br is None and not certify_islands:
+        return g_lo, g_lo
+    lo_br = g_hi if hi_br is None else g_lo
+    while hi_br is not None and hi_br - lo_br > tol:
+        mid = lo_br + 0.5 * (hi_br - lo_br)
+        if mid <= lo_br or mid >= hi_br:
+            break
+        st, hint = eval_point(mid, hint)
+        if st == BG_STATUS_EXCLUDED:
             lo_br = mid
+        else:
+            hi_br = mid
 
-    if not certify_islands or lo_br <= g_lo + tol:
+    if not certify_islands or lo_br <= g_lo:
         return max(g_lo, lo_br), g_lo
 
-    # Step 2: Leftmost-first continuous-mu Blaker island certification
-    stack: list[tuple[float, float]] = [(g_lo, lo_br)]
+    # Step 2: Leftmost-first continuous-mu exclusion sweep over the entire [g_lo, lo_br].
+    # Never skips [g_lo, lo_br] even when lo_br - g_lo <= tol.
+    stack = [(g_lo, lo_br)]
     while stack:
         a_m, b_m = stack.pop()
-        ok, hint = certify_box(a_m, b_m, hint)
-        if ok:
+        st, hint = eval_mubox(a_m, b_m, hint)
+        if st == BG_STATUS_EXCLUDED:
             continue
-        if b_m - a_m <= tol:
-            if a_m < lo_br - 1.5 * tol:
-                stats.islands_found += 1
+        mu_mid = a_m + 0.5 * (b_m - a_m)
+        if b_m - a_m <= tol or not a_m < mu_mid < b_m:
+            if hi_br is not None and a_m < lo_br - 1.5 * tol:
+                stats.sweep_adjustments += 1
             return max(g_lo, a_m), g_lo
-        mu_mid = 0.5 * (a_m + b_m)
         stack.append((mu_mid, b_m))
         stack.append((a_m, mu_mid))
 
-    return max(g_lo, lo_br), g_lo
+    return (g_lo if hi_br is None else max(g_lo, lo_br)), g_lo
 
 
 def blaker_gaffke_ci(
@@ -467,7 +576,7 @@ def blaker_gaffke_ci(
     tol: float | None = None,
     certify_islands: bool = True,
 ) -> dict:
-    """Certified exact Blaker–Gaffke confidence interval for k in {1, 2, 3, 4, 5}."""
+    """Blaker-calibrated Gaffke confidence interval for k in {1, 2, 3, 4, 5}."""
     t0 = time.perf_counter()
     c_f, v_arr = _validate_and_merge(counts, values, float(alpha), tol, require_int=True)
     c_arr = c_f.astype(np.int64)
@@ -483,38 +592,46 @@ def blaker_gaffke_ci(
         }
 
     vmin, vmax = float(v_arr[0]), float(v_arr[-1])
-    span = vmax - vmin
-    v = (v_arr - vmin) / span
     if tol is None:
         tol = 1e-4 if k <= 3 else (3e-4 if k == 4 else 5e-4)
 
     stats = Stats()
     if k == 2:
-        lo, hi, g_lo, g_hi = _blaker_k2(int(c_arr[0]), int(c_arr[1]), float(alpha), float(tol))
+        lo, hi_ref, g_lo, g_hi_ref = _blaker_k2(int(c_arr[0]), int(c_arr[1]), float(alpha), float(tol))
     elif k in (3, 4, 5):
         if n > MAX_PASCAL_N:
             raise ValueError(
                 f"n = {n} exceeds C engine limit MAX_PASCAL_N = {MAX_PASCAL_N} for k = {k}; "
                 "use gaffke_ci for large n"
             )
-        v_ref = np.ascontiguousarray(1.0 - v[::-1], dtype=np.float64)
+        v = _unit_support(v_arr)
+        v_ref = _unit_support(-v_arr[::-1])
         c_ref = np.ascontiguousarray(c_arr[::-1], dtype=np.int64)
         lo, g_lo = _solve_lower_certified(c_arr, v, float(alpha), float(tol), certify_islands, stats)
         hi_ref, g_hi_ref = _solve_lower_certified(c_ref, v_ref, float(alpha), float(tol), certify_islands, stats)
-        hi, g_hi = 1.0 - hi_ref, 1.0 - g_hi_ref
     else:
-        # shortcut: exact Blaker-Gaffke supports k <= 5, extend to k >= 6 only if a discrete scale needs it
+        # shortcut: Blaker-Gaffke supports k <= 5, extend to k >= 6 only if a discrete scale needs it
         raise NotImplementedError(
             f"k = {k} distinct buckets not implemented (supported: k <= 5; use gaffke_ci for large k)"
         )
 
+    lower = _map_outward_lower(vmin, vmax, lo)
+    upper = _map_outward_upper_from_ref(vmin, vmax, hi_ref)
+    gaffke_lower = _map_outward_lower(vmin, vmax, g_lo)
+    gaffke_upper = _map_outward_upper_from_ref(vmin, vmax, g_hi_ref)
+
     elapsed_ms = 1000.0 * (time.perf_counter() - t0)
+    g_width = gaffke_upper - gaffke_lower
+    if math.isinf(g_width):
+        ratio = (Fraction(upper) - Fraction(lower)) / (Fraction(gaffke_upper) - Fraction(gaffke_lower))
+    else:
+        ratio = (upper - lower) / g_width if g_width > 0 else 1.0
     return {
-        "lower": vmin + span * lo,
-        "upper": vmin + span * hi,
-        "gaffke_lower": vmin + span * g_lo,
-        "gaffke_upper": vmin + span * g_hi,
-        "width_reduction_pct": 100.0 * ((hi - lo) / (g_hi - g_lo) - 1.0) if g_hi > g_lo else 0.0,
+        "lower": lower,
+        "upper": upper,
+        "gaffke_lower": gaffke_lower,
+        "gaffke_upper": gaffke_upper,
+        "width_reduction_pct": 100.0 * (float(ratio) - 1.0),
         "elapsed_ms": elapsed_ms,
         "stats": stats,
     }

@@ -1,14 +1,15 @@
 /*
- * bg_engine.c — Certified C99 Engine for Gaffke & Blaker–Gaffke Confidence Intervals
+ * bg_engine.c: C99 engine for Gaffke and Blaker-Gaffke confidence intervals.
  *
  * Core components:
- *   1. Incomplete beta, arbitrary-k Bromwich saddle-point Dirichlet CDF/SF, and standalone gaffke_ci_c.
- *   2. C99 monotone staircase tracers for k = 3, 4, 5 (O(n^{k-2}) Dirichlet calls).
- *   3. Zero-transcendental Pascal tables + precomputed unimodal peak table for UB_1 (n <= 256).
+ *   1. Incomplete beta, arbitrary-k Bromwich saddlepoint Dirichlet CDF/SF, and standalone gaffke_ci_c.
+ *   2. C99 monotone staircase tracers for k = 3, 4, 5 (O(n^{k-2}) Dirichlet tail calls per trace).
+ *   3. Pascal-triangle conditional tables, mode-anchored 1D binomial rows, and precomputed peak table for UB_1 (n <= 256).
  *   4. Log-Concave Integral MVT bound (UB_LMI) on precomputed 1-step boundary strips (d1R),
- *      with power tables, certified degree-4 polynomial bounds, adaptive certified tail skipping,
- *      and certified gradient-interval monotone face collapse.
- *   5. Singularity-free gradient ascent + POSIX pthread 3D B&B (k = 5) + continuous-mu island certification.
+ *      with power tables, polynomial bounds on small arguments, explicit tail-skipping slack,
+ *      and gradient-interval monotone face collapse.
+ *   5. Singularity-free gradient ascent, POSIX pthread 3D branch-and-bound (k = 5), and
+ *      continuous-mu exclusion checks returning explicit tri-state statuses.
  *
  * Compile:
  *   clang -O3 -Wall -Wextra -pthread -fPIC -shared bg_engine.c -lm -o bg_engine.so
@@ -30,6 +31,20 @@
 /* shortcut: MAX_THREADS = 8 for k = 5 B&B worker pool, make configurable if targeting >8-core batch runs */
 #define MAX_THREADS 8
 #define DIRICHLET_STACK_K 32
+#define PMF_TRUNC_EPS 1e-18
+
+/* Tri-state solver return codes shared across point and mu-box routines.
+ * Only BG_STATUS_EXCLUDED authorizes discarding a candidate mean or mean interval. */
+#define BG_STATUS_ERROR      (-1)
+#define BG_STATUS_WITNESS    0
+#define BG_STATUS_EXCLUDED   1
+#define BG_STATUS_UNRESOLVED 2
+
+/* Internal box-evaluation outcomes for k = 4, 5 branch-and-bound. */
+#define BG_PUSH_PRUNED       0
+#define BG_PUSH_QUEUED       1
+#define BG_PUSH_WITNESS      2
+#define BG_PUSH_UNRESOLVED   3
 
 /* ══════════════════════════════════════════════════════════════════════════════
  *  1. SPECIAL FUNCTIONS: Incomplete Beta, Arbitrary-k Dirichlet CDF/SF & Gaffke CI
@@ -115,7 +130,7 @@ void dirichlet_cdf_sf_c(int k, const double *a_in, const double *w_in, double y,
         if (a_in[i] > 0.0) { a[m] = a_in[i]; w[m] = w_in[i]; m++; }
     }
     if (m == 0) { *out_cdf = 0.0; *out_sf = 1.0; free(heap_buf); return; }
-    if (m == 1) { *out_cdf = (y < w[0]) ? 0.0 : 1.0; *out_sf = 1.0 - *out_cdf; free(heap_buf); return; }
+    if (m == 1) { *out_cdf = (y >= w[0]); *out_sf = (y <= w[0]); free(heap_buf); return; }
     if (y <= w[0]) { *out_cdf = 0.0; *out_sf = 1.0; free(heap_buf); return; }
     if (y >= w[m - 1]) { *out_cdf = 1.0; *out_sf = 0.0; free(heap_buf); return; }
     if (m == 2) {
@@ -210,16 +225,19 @@ void dirichlet_cdf_sf_c(int k, const double *a_in, const double *w_in, double y,
 }
 
 /* Quantile of w^T P where P ~ Dirichlet(a), strictly increasing w[0..m-1], a[i] > 0.
- * upper == 0 solves cdf(y) = q; upper == 1 solves sf(y) = q (avoids 1 - q cancellation). */
+ * upper == 0 solves cdf(y) = q and returns the lower bracket lo (outward for a lower CI limit).
+ * upper == 1 solves sf(y) = q and returns the upper bracket hi (outward for an upper CI limit). */
 static double dirichlet_ppf_c(int m, const double *a, const double *w, double q, int upper, double tol) {
     if (m <= 1) return w[0];
     if (q <= 0.0) return upper ? w[m - 1] : w[0];
     if (q >= 1.0) return upper ? w[0] : w[m - 1];
     double lo = w[0], hi = w[m - 1], span = hi - lo;
     if (span <= 0.0) return lo;
-    double abs_tol = fmax(tol * span, 1e-15 * (fabs(lo) + fabs(hi) + span));
-    for (int it = 0; it < 64 && (hi - lo) > abs_tol; it++) {
-        double mid = 0.5 * (lo + hi);
+    double abs_tol = 0.5 * tol * span;
+    for (int it = 0; it < 100; it++) {
+        double scale = fmax(fabs(lo), fabs(hi));
+        if ((hi - lo) <= abs_tol || (hi - lo) <= 1e-15 * scale) break;
+        double mid = lo + 0.5 * (hi - lo);
         if (mid <= lo || mid >= hi) break;
         double cdf, sf;
         dirichlet_cdf_sf_c(m, a, w, mid, &cdf, &sf);
@@ -229,7 +247,7 @@ static double dirichlet_ppf_c(int m, const double *a, const double *w, double q,
             if (sf > q) lo = mid; else hi = mid;
         }
     }
-    return 0.5 * (lo + hi);
+    return upper ? hi : lo;
 }
 
 /* Self-contained Gaffke CI for arbitrary k >= 1 (assumes v sorted ascending, counts >= 0). */
@@ -286,7 +304,7 @@ static inline double gaffke_p_hi_c(int k, const int *c, const double *v, double 
 }
 
 /* ══════════════════════════════════════════════════════════════════════════════
- *  2. ZERO-TRANSCENDENTAL PASCAL TRIANGLE BINOMIAL TABLES & SHARED HELPERS
+ *  2. PASCAL TRIANGLE BINOMIAL TABLES & SHARED HELPERS
  * ══════════════════════════════════════════════════════════════════════════════ */
 
 static double G_PEAK[(MAX_PASCAL_N + 1) * (MAX_PASCAL_N + 1)];
@@ -318,7 +336,7 @@ static inline void ensure_peak_table(void) {
     pthread_once(&G_INIT_ONCE, init_peak_table);
 }
 
-/* Certified degree-4/3 polynomial bounds for |a| <= 0.5 and 0 <= b <= 0.6 (zero exp calls in LMI fast path) */
+/* Degree-4/3 polynomial bounds for |a| <= 0.5 and 0 <= b <= 0.6 (avoids exp calls in LMI fast path) */
 static inline double poly_exp_ub(double a) {
     return 1.0 + a * (1.0 + a * (0.5 + a * ((1.0 / 6.0) + 0.047 * a)));
 }
@@ -333,10 +351,11 @@ static inline double poly_exp_neg_lb(double b) {
 }
 
 #define DEFINE_MAX_HEAP(PUSH_FN, POP_FN, T) \
-static void PUSH_FN(T *h, int *sz, int cap, T it) { \
-    if (*sz >= cap) return; \
+static int PUSH_FN(T *h, int *sz, int cap, T it) { \
+    if (*sz >= cap) return 0; \
     int i = (*sz)++; h[i] = it; \
     while (i > 0) { int p = (i - 1) >> 1; if (h[p].ub >= h[i].ub) break; T t = h[p]; h[p] = h[i]; h[i] = t; i = p; } \
+    return 1; \
 } \
 static T POP_FN(T *h, int *sz) { \
     T top = h[0]; h[0] = h[--(*sz)]; int i = 0; \
@@ -350,7 +369,7 @@ static T POP_FN(T *h, int *sz) { \
     return top; \
 }
 
-/* Certified lower bound on int_0^1 (1 - t)^k * exp(-beta * t) dt for k >= 0, beta >= 0.
+/* Lower bound on int_0^1 (1 - t)^k * exp(-beta * t) dt for k >= 0, beta >= 0.
  * Exact for k = 0 (and k = 1, beta > 0.1); exact Jensen lower bound otherwise (zero cancellation). */
 static inline double int_1mt_k_exp_lb(int k, double beta) {
     if (beta < 0.0) beta = 0.0;
@@ -441,7 +460,7 @@ static void pascal_sf_cdf_tables(int n, int stride, double p, double *sf, double
 }
 
 /* Fill box-max PMF table box[m * stride + j] = max_{p in [p_lo, p_hi]} P(Bin(m, p) = j) for m = 0..n,
- * PLUS per-row active index ranges j_lo[m], j_hi[m] where box > 1e-16! ZERO exp/log calls! */
+ * plus per-row retained index ranges j_lo[m], j_hi[m] where omitted entries satisfy box < PMF_TRUNC_EPS. */
 static void pascal_box_pmf_table(
     int n, int stride, double p_lo, double p_hi,
     double *box, double *tmp_hi, int *j_lo_arr, int *j_hi_arr
@@ -449,7 +468,7 @@ static void pascal_box_pmf_table(
     ensure_peak_table();
     const int PS = MAX_PASCAL_N + 1;
     pascal_pmf_table(n, stride, p_lo, box);
-    if (p_hi > p_lo + 1e-15) {
+    if (p_hi > p_lo) {
         pascal_pmf_table(n, stride, p_hi, tmp_hi);
         for (int m = 0; m <= n; m++) {
             double *row = box + m * stride;
@@ -457,6 +476,8 @@ static void pascal_box_pmf_table(
             const double *rpk = G_PEAK + m * PS;
             int jl = (int)ceil((double)m * p_lo);
             int jr = (int)floor((double)m * p_hi);
+            if (jl < 0) jl = 0;
+            if (jr > m) jr = m;
             /* j < m*p_lo: already has PMF_lo; jl..jr: peak; j > jr: PMF_hi */
             for (int j = jl; j <= jr; j++) row[j] = rpk[j];
             for (int j = jr + 1; j <= m; j++) row[j] = rhi[j];
@@ -465,8 +486,8 @@ static void pascal_box_pmf_table(
     for (int m = 0; m <= n; m++) {
         const double *row = box + m * stride;
         int jl = 0, jr = m;
-        while (jl <= m && row[jl] < 1e-16) jl++;
-        while (jr >= jl && row[jr] < 1e-16) jr--;
+        while (jl <= m && row[jl] < PMF_TRUNC_EPS) jl++;
+        while (jr >= jl && row[jr] < PMF_TRUNC_EPS) jr--;
         j_lo_arr[m] = jl;
         j_hi_arr[m] = jr;
     }
@@ -516,7 +537,7 @@ static void binom_pmf_1d_box(int n, double p_lo, double p_hi, double *pmf, int *
             for (int j = jl - 1; j >= 0; j--) {
                 cur *= ((double)(j + 1) / (double)(n - j)) * inv_o;
                 pmf[j] = cur; j_lo = j;
-                if (cur < 1e-16) break;
+                if (cur < PMF_TRUNC_EPS) break;
             }
         }
         int j_hi = jr;
@@ -526,7 +547,7 @@ static void binom_pmf_1d_box(int n, double p_lo, double p_hi, double *pmf, int *
             for (int j = jr + 1; j <= n; j++) {
                 cur *= ((double)(n - j + 1) / (double)j) * o;
                 pmf[j] = cur; j_hi = j;
-                if (cur < 1e-16) break;
+                if (cur < PMF_TRUNC_EPS) break;
             }
         }
         *j_lo_out = j_lo; *j_hi_out = j_hi;
@@ -840,25 +861,31 @@ typedef struct {
     int *jl3, *jh3, *jl2, *jh2;
 } Work;
 
-static void work_init(Work *W, int n) {
+static int work_init(Work *W, int n) {
     int s = n + 1;
-    W->n = n; W->stride = s;
-    size_t mat = (size_t)s * (size_t)s * sizeof(double);
-    W->sf_q   = (double *)malloc(mat);
-    W->cdf_q  = (double *)malloc(mat);
-    W->pmf_r3 = (double *)malloc(mat);
-    W->pmf_r2 = (double *)malloc(mat);
-    W->tmp    = (double *)malloc(mat);
-    W->jl3 = (int *)malloc((size_t)s * sizeof(int));
-    W->jh3 = (int *)malloc((size_t)s * sizeof(int));
-    W->jl2 = (int *)malloc((size_t)s * sizeof(int));
-    W->jh2 = (int *)malloc((size_t)s * sizeof(int));
+    size_t cells = (size_t)s * (size_t)s;
+    W->n = n;
+    W->stride = s;
+    W->sf_q = malloc(5 * cells * sizeof(double));
+    W->jl3 = malloc(4 * (size_t)s * sizeof(int));
+    if (!W->sf_q || !W->jl3) {
+        free(W->sf_q);
+        free(W->jl3);
+        return 0;
+    }
+    W->cdf_q = W->sf_q + cells;
+    W->pmf_r3 = W->cdf_q + cells;
+    W->pmf_r2 = W->pmf_r3 + cells;
+    W->tmp = W->pmf_r2 + cells;
+    W->jh3 = W->jl3 + s;
+    W->jl2 = W->jh3 + s;
+    W->jh2 = W->jl2 + s;
+    return 1;
 }
 
 static void work_free(Work *W) {
-    free(W->sf_q); free(W->cdf_q);
-    free(W->pmf_r3); free(W->pmf_r2); free(W->tmp);
-    free(W->jl3); free(W->jh3); free(W->jl2); free(W->jh2);
+    free(W->sf_q);
+    free(W->jl3);
 }
 
 static double eval_prob_grad_k3_w(
@@ -870,7 +897,7 @@ static double eval_prob_grad_k3_w(
     double p2 = fmax(0.0, fmin(1.0, mu - v1 * p1));
     double p0 = fmax(0.0, 1.0 - p1 - p2);
     double denom = 1.0 - p2;
-    double q = (p1 <= 0.0) ? 0.0 : ((denom <= 1e-15) ? 1.0 : fmin(1.0, p1 / denom));
+    double q = (p1 <= 0.0) ? 0.0 : ((denom <= 0.0) ? 1.0 : fmin(1.0, p1 / denom));
 
     double pmf[MAX_PASCAL_N + 1];
     int jl, jh;
@@ -902,9 +929,9 @@ static double eval_box_ub1_k3_w(
     if (p2_min > p2_max) { double tmp = p2_min; p2_min = p2_max; p2_max = tmp; }
 
     double d_min = 1.0 - mu_lo + v1 * t_lo;
-    double q_min = (t_lo <= 0.0) ? 0.0 : ((d_min <= 1e-15) ? 1.0 : fmin(1.0, t_lo / d_min));
+    double q_min = (t_lo <= 0.0) ? 0.0 : ((d_min <= 1e-15) ? 0.0 : fmin(1.0, t_lo / d_min));
     double d_max = 1.0 - mu_hi + v1 * t_hi;
-    double q_max = (t_hi <= 0.0) ? 0.0 : ((d_max <= 1e-15) ? 1.0 : fmin(1.0, t_hi / d_max));
+    double q_max = (t_hi <= 0.0) ? 0.0 : ((d_max <= t_hi || d_max <= 1e-15) ? 1.0 : fmin(1.0, t_hi / d_max));
     if (q_min > q_max) { double tmp = q_min; q_min = q_max; q_max = tmp; }
 
     double pmf[MAX_PASCAL_N + 1];
@@ -917,6 +944,8 @@ static double eval_box_ub1_k3_w(
     for (int c2 = jl; c2 <= jh; c2++) {
         total += pmf[c2] * tbl_cond(W->sf_q, W->cdf_q, s, n - c2, (int)a[c2], (int)b[c2]);
     }
+    int omitted = (jl <= jh) ? (jl + (n - jh)) : (n + 1);
+    total += (double)omitted * PMF_TRUNC_EPS;
     return total;
 }
 
@@ -924,7 +953,7 @@ static double eval_prob_only_k3_w(Work *W, double v1, double mu, double p1, cons
     int n = W->n, s = W->stride;
     double p2 = fmax(0.0, fmin(1.0, mu - v1 * p1));
     double denom = 1.0 - p2;
-    double q = (p1 <= 0.0) ? 0.0 : ((denom <= 1e-15) ? 1.0 : fmin(1.0, p1 / denom));
+    double q = (p1 <= 0.0) ? 0.0 : ((denom <= 0.0) ? 1.0 : fmin(1.0, p1 / denom));
     double pmf[MAX_PASCAL_N + 1]; int jl, jh;
     binom_pmf_1d_box(n, p2, p2, pmf, &jl, &jh);
     pascal_sf_cdf_tables(n, s, q, W->sf_q, W->cdf_q);
@@ -948,13 +977,14 @@ typedef struct {
     int built;
 } Strip1K3;
 
-static void strip1_k3_build(Strip1K3 *S, int n, double v1, const int64_t *a, const int64_t *b) {
+static int strip1_k3_build(Strip1K3 *S, int n, double v1, const int64_t *a, const int64_t *b) {
     ensure_peak_table();
     S->pts = NULL; S->len = 0; S->built = 1;
-    if (n < 2 || n > MAX_PASCAL_N) return;
+    if (n < 2 || n > MAX_PASCAL_N) return n == 1;
     int nm1 = n - 1, PS = MAX_PASCAL_N + 1;
     int cap = 4 * n + 16;
-    S->pts = (S1K3Pt *)malloc((size_t)cap * sizeof(S1K3Pt));
+    S->pts = malloc((size_t)cap * sizeof(*S->pts));
+    if (!S->pts) return 0;
     for (int c2 = 0; c2 <= nm1; c2++) {
         S->c2_start[c2] = S->len;
         int rem = nm1 - c2;
@@ -986,7 +1016,9 @@ static void strip1_k3_build(Strip1K3 *S, int n, double v1, const int64_t *a, con
                 if (d1 == 0.0 && dmu == 0.0) continue;
                 if (S->len >= cap) {
                     cap *= 2;
-                    S->pts = (S1K3Pt *)realloc(S->pts, (size_t)cap * sizeof(S1K3Pt));
+                    void *grown = realloc(S->pts, (size_t)cap * sizeof(*S->pts));
+                    if (!grown) return 0;
+                    S->pts = grown;
                 }
                 double lcoef = G_LFACT[nm1] - G_LFACT[c0] - G_LFACT[c1] - G_LFACT[c2];
                 double lp_pk = lcoef + G_CLOGC[nm1 * PS + c0] + G_CLOGC[nm1 * PS + c1] + G_CLOGC[nm1 * PS + c2];
@@ -996,18 +1028,19 @@ static void strip1_k3_build(Strip1K3 *S, int n, double v1, const int64_t *a, con
         }
     }
     S->c2_start[nm1 + 1] = S->len;
+    return 1;
 }
 
 static void strip1_k3_free(Strip1K3 *S) { if (S->pts) free(S->pts); S->pts = NULL; S->len = 0; S->built = 0; }
 
-/* Certified Log-Concave Integral MVT (LMI) upper bound for k = 3 (fixed mu or continuous mu-box) */
+/* Log-Concave Integral MVT (LMI) upper bound for k = 3 (fixed mu or continuous mu-box) */
 static double eval_box_ub_lmi_k3_w(
     Work *W, const Strip1K3 *S, double v1, double mu_lo, double mu_hi,
     double t_lo, double t_hi, double mu_c, double t_c, double fc
 ) {
     int n = W->n, nm1 = n - 1, PS = MAX_PASCAL_N + 1;
     double dm = (double)nm1;
-    int vary_mu = (mu_hi > mu_lo + 1e-15);
+    int vary_mu = (mu_hi > mu_lo);
 
     double pc[3];
     pc[1] = t_c;
@@ -1033,12 +1066,12 @@ static double eval_box_ub_lmi_k3_w(
     int is_zero[3];
     double log_pc[3], inv_pc[3], log_pmax[3], log_ratio[4][3];
     for (int j = 0; j < 3; j++) {
-        is_zero[j] = (p_min_b[j] <= 1e-14);
+        is_zero[j] = (p_min_b[j] <= 1e-14 || pc[j] <= 1e-14);
         log_pc[j] = (pc[j] > 1e-15) ? log(pc[j]) : -1e9;
         inv_pc[j] = (pc[j] > 1e-15) ? (1.0 / pc[j]) : 0.0;
         log_pmax[j] = (p_max_b[j] > 1e-300) ? log(p_max_b[j]) : -1e9;
         for (int r = 0; r < ncor; r++) {
-            log_ratio[r][j] = (!is_zero[j] && pc[j] > 1e-15) ? log(cp[r][j] / pc[j]) : 0.0;
+            log_ratio[r][j] = (!is_zero[j]) ? log(cp[r][j] / pc[j]) : 0.0;
         }
     }
     double log_tlo = (t_lo > 1e-300) ? log(t_lo) : -1e9;
@@ -1149,26 +1182,27 @@ static double eval_box_ub_lmi_k3_w(
 static double eval_box_ub_fast_k3(
     Work *W, Strip1K3 *S1, double v1, double mu_lo, double mu_hi, double t_lo, double t_hi, double alpha,
     const int64_t *a, const int64_t *b,
-    double *out_fm, int *out_mf, int force_lmi
+    double *out_fm, double *out_tm, int *out_mf, int force_lmi
 ) {
-    *out_mf = 0; *out_fm = -1.0;
+    *out_mf = 0; *out_fm = -1.0; if (out_tm) *out_tm = 0.0;
     double ub1 = eval_box_ub1_k3_w(W, v1, mu_lo, mu_hi, t_lo, t_hi, a, b);
     if (!force_lmi && ub1 <= alpha) return ub1;
 
     double mu_m = 0.5 * (mu_lo + mu_hi);
     double t_m = 0.5 * (t_lo + t_hi);
     double p1m = p1_max_k3(v1, mu_m);
-    if (t_m > p1m + 1e-13) {
-        if (t_lo <= p1m + 1e-13) t_m = t_lo + 0.95 * (fmin(t_hi, p1m) - t_lo);
+    if (t_m > p1m) {
+        if (t_lo <= p1m) t_m = t_lo + 0.95 * (fmin(t_hi, p1m) - t_lo);
         else return ub1;
     }
+    t_m = fmax(0.0, fmin(t_m, p1m));
 
     double L_eff = 0.5 * (mu_hi - mu_lo) + fmax(t_m - t_lo, t_hi - t_m);
     if (W->n >= 2 && W->n <= MAX_PASCAL_N && (force_lmi || (double)W->n * L_eff < 6.0)) {
         double fm = eval_prob_only_k3_w(W, v1, mu_m, t_m, a, b);
-        *out_mf = 1; *out_fm = fm;
+        *out_mf = 1; *out_fm = fm; if (out_tm) *out_tm = t_m;
         if (!force_lmi && fm > alpha) return ub1;
-        if (!S1->built) strip1_k3_build(S1, W->n, v1, a, b);
+        if (!S1->built && !strip1_k3_build(S1, W->n, v1, a, b)) return NAN;
         double ub_lmi = eval_box_ub_lmi_k3_w(W, S1, v1, mu_lo, mu_hi, t_lo, t_hi, mu_m, t_m, fm);
         return force_lmi ? ub_lmi : ((ub_lmi < ub1) ? ub_lmi : ub1);
     }
@@ -1178,15 +1212,18 @@ static double eval_box_ub_fast_k3(
 /* Public verification wrappers for k = 3 (force_lmi=1 directly tests LMI bound) */
 double eval_prob_grad_k3_c(int n, double v1, double mu, double p1, const int64_t *a, const int64_t *b, double *g1, double *gmu) {
     if (n < 1 || n > MAX_PASCAL_N) return NAN;
-    Work W; work_init(&W, n);
+    Work W;
+    if (!work_init(&W, n)) return NAN;
     double r = eval_prob_grad_k3_w(&W, v1, mu, p1, a, b, g1, gmu);
     work_free(&W); return r;
 }
 double eval_box_ub_lmi_k3_c(int n, double v1, double mu_lo, double mu_hi, double t_lo, double t_hi, const int64_t *a, const int64_t *b, double *fm, int *mf) {
     if (n < 1 || n > MAX_PASCAL_N) return NAN;
-    Work W; work_init(&W, n);
+    Work W;
+    if (!work_init(&W, n)) return NAN;
     Strip1K3 S1 = {NULL, 0, {0}, 0};
-    double r = eval_box_ub_fast_k3(&W, &S1, v1, mu_lo, mu_hi, t_lo, t_hi, 0.0, a, b, fm, mf, 1);
+    double tm_out = 0.0;
+    double r = eval_box_ub_fast_k3(&W, &S1, v1, mu_lo, mu_hi, t_lo, t_hi, 0.0, a, b, fm, &tm_out, mf, 1);
     strip1_k3_free(&S1); work_free(&W); return r;
 }
 
@@ -1199,14 +1236,16 @@ int certified_point_k3_c(
     double hint_p1, int max_nodes,
     double *out_best_p1, int *out_pe, int *out_ue
 ) {
-    if (n < 1 || n > MAX_PASCAL_N) return -1;
-    Work W; work_init(&W, n);
+    if (n < 1 || n > MAX_PASCAL_N || max_nodes < 0) return BG_STATUS_ERROR;
+    Work W;
+    if (!work_init(&W, n)) return BG_STATUS_ERROR;
     double p1m = p1_max_k3(v1, mu);
     int pe = 0, ue = 0;
-    if (p1m <= 1e-15) {
+    if (p1m <= 0.0) {
         double v = eval_prob_grad_k3_w(&W, v1, mu, 0.0, a, b, NULL, NULL);
         work_free(&W); *out_best_p1 = 0.0; *out_pe = 1; *out_ue = 0;
-        return (v > alpha) ? 1 : 0;
+        if (!isfinite(v)) return BG_STATUS_UNRESOLVED;
+        return (v > alpha) ? BG_STATUS_WITNESS : BG_STATUS_EXCLUDED;
     }
 
     double probes[8]; int np = 0;
@@ -1219,7 +1258,7 @@ int certified_point_k3_c(
         double val = eval_prob_grad_k3_w(&W, v1, mu, probes[i], a, b, &g, NULL);
         pe++;
         if (val > best_v) { best_v = val; best_t = probes[i]; best_g = g; }
-        if (val > alpha) { work_free(&W); *out_best_p1 = probes[i]; *out_pe = pe; *out_ue = ue; return 1; }
+        if (val > alpha) { work_free(&W); *out_best_p1 = probes[i]; *out_pe = pe; *out_ue = ue; return BG_STATUS_WITNESS; }
     }
     double cur_t = best_t, cur_g = best_g, step = 0.1 * p1m / sqrt((double)n);
     for (int it = 0; it < 4 && fabs(cur_g) > 1e-8; it++) {
@@ -1228,39 +1267,56 @@ int certified_point_k3_c(
         double ng = 0.0;
         double nv = eval_prob_grad_k3_w(&W, v1, mu, nt, a, b, &ng, NULL);
         pe++;
-        if (nv > alpha) { work_free(&W); *out_best_p1 = nt; *out_pe = pe; *out_ue = ue; return 1; }
+        if (nv > alpha) { work_free(&W); *out_best_p1 = nt; *out_pe = pe; *out_ue = ue; return BG_STATUS_WITNESS; }
         if (nv > best_v) { best_v = nv; best_t = nt; cur_t = nt; cur_g = ng; } else step *= 0.4;
     }
 
     int cap = max_nodes * 2 + 64;
     Box1D *heap = (Box1D *)malloc((size_t)cap * sizeof(Box1D));
+    if (!heap) { work_free(&W); return BG_STATUS_ERROR; }
     Strip1K3 S1 = {NULL, 0, {0}, 0};
     int hsz = 0, n_init = 16;
+    int status = BG_STATUS_UNRESOLVED;
     for (int i = 0; i < n_init; i++) {
-        double t0 = p1m * i / n_init, t1 = p1m * (i + 1) / n_init, fm; int mf;
-        double ub = eval_box_ub_fast_k3(&W, &S1, v1, mu, mu, t0, t1, alpha, a, b, &fm, &mf, 0); ue++;
-        if (mf && fm > alpha) { strip1_k3_free(&S1); free(heap); work_free(&W); *out_best_p1 = 0.5*(t0+t1); *out_pe = pe; *out_ue = ue; return 1; }
-        if (ub > alpha) { Box1D bx = {ub, t0, t1}; hpush1(heap, &hsz, cap, bx); }
+        double t0 = p1m * i / n_init, t1 = p1m * (i + 1) / n_init, fm, tm_a; int mf;
+        double ub = eval_box_ub_fast_k3(&W, &S1, v1, mu, mu, t0, t1, alpha, a, b, &fm, &tm_a, &mf, 0); ue++;
+        if (mf && fm > alpha) { best_t = tm_a; status = BG_STATUS_WITNESS; goto cleanup; }
+        if (!isfinite(ub)) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
+        if (ub > alpha) {
+            Box1D bx = {ub, t0, t1};
+            if (!hpush1(heap, &hsz, cap, bx)) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
+        }
     }
 
-    int nodes = 0, result = 0;
-    while (hsz > 0 && nodes < max_nodes) {
+    int nodes = 0;
+    while (hsz > 0) {
+        if (nodes >= max_nodes) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
         Box1D cur = hpop1(heap, &hsz);
-        if (cur.ub <= alpha) { result = 0; break; }
-        if (cur.t1 - cur.t0 < 1e-11) { best_t = 0.5*(cur.t0+cur.t1); result = 1; break; }
-        double tm = 0.5 * (cur.t0 + cur.t1), fm1, fm2; int mf1, mf2;
-        double u1 = eval_box_ub_fast_k3(&W, &S1, v1, mu, mu, cur.t0, tm, alpha, a, b, &fm1, &mf1, 0); ue++;
-        if (mf1 && fm1 > alpha) { best_t = 0.5*(cur.t0+tm); result = 1; break; }
-        if (u1 > alpha) { Box1D bx = {u1, cur.t0, tm}; hpush1(heap, &hsz, cap, bx); }
-        double u2 = eval_box_ub_fast_k3(&W, &S1, v1, mu, mu, tm, cur.t1, alpha, a, b, &fm2, &mf2, 0); ue++;
-        if (mf2 && fm2 > alpha) { best_t = 0.5*(tm+cur.t1); result = 1; break; }
-        if (u2 > alpha) { Box1D bx = {u2, tm, cur.t1}; hpush1(heap, &hsz, cap, bx); }
+        if (cur.ub <= alpha) { status = BG_STATUS_EXCLUDED; goto cleanup; }
+        if (cur.t1 - cur.t0 < 1e-11) { best_t = 0.5 * (cur.t0 + cur.t1); status = BG_STATUS_UNRESOLVED; goto cleanup; }
+        double tm = 0.5 * (cur.t0 + cur.t1), fm1, fm2, ta1, ta2; int mf1, mf2;
+        double u1 = eval_box_ub_fast_k3(&W, &S1, v1, mu, mu, cur.t0, tm, alpha, a, b, &fm1, &ta1, &mf1, 0); ue++;
+        if (mf1 && fm1 > alpha) { best_t = ta1; status = BG_STATUS_WITNESS; goto cleanup; }
+        if (!isfinite(u1)) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
+        if (u1 > alpha) {
+            Box1D bx = {u1, cur.t0, tm};
+            if (!hpush1(heap, &hsz, cap, bx)) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
+        }
+        double u2 = eval_box_ub_fast_k3(&W, &S1, v1, mu, mu, tm, cur.t1, alpha, a, b, &fm2, &ta2, &mf2, 0); ue++;
+        if (mf2 && fm2 > alpha) { best_t = ta2; status = BG_STATUS_WITNESS; goto cleanup; }
+        if (!isfinite(u2)) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
+        if (u2 > alpha) {
+            Box1D bx = {u2, tm, cur.t1};
+            if (!hpush1(heap, &hsz, cap, bx)) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
+        }
         nodes++;
     }
-    if (hsz > 0 && nodes >= max_nodes) result = 1;
+    status = BG_STATUS_EXCLUDED;
+
+cleanup:
     strip1_k3_free(&S1); free(heap); work_free(&W);
     *out_best_p1 = best_t; *out_pe = pe; *out_ue = ue;
-    return result;
+    return status;
 }
 
 int certify_mubox_k3_c(
@@ -1269,8 +1325,9 @@ int certify_mubox_k3_c(
     double hint_p1, int max_nodes,
     double *out_hint_p1, int *out_pe, int *out_ue
 ) {
-    if (n < 1 || n > MAX_PASCAL_N) return -1;
-    Work W; work_init(&W, n);
+    if (n < 1 || n > MAX_PASCAL_N || max_nodes < 0) return BG_STATUS_ERROR;
+    Work W;
+    if (!work_init(&W, n)) return BG_STATUS_ERROR;
     int pe = 0, ue = 0;
     double mus[2] = {mu_hi, mu_lo};
     for (int m = 0; m < 2; m++) {
@@ -1280,42 +1337,60 @@ int certify_mubox_k3_c(
         probes[np++] = 0.0; probes[np++] = p1m; probes[np++] = 0.5 * p1m; probes[np++] = 0.03 * p1m;
         for (int i = 0; i < np; i++) {
             double val = eval_prob_only_k3_w(&W, v1, mt, probes[i], a, b); pe++;
-            if (val > alpha) { work_free(&W); *out_hint_p1 = probes[i]; *out_pe = pe; *out_ue = ue; return 0; }
+            if (val > alpha) { work_free(&W); *out_hint_p1 = probes[i]; *out_pe = pe; *out_ue = ue; return BG_STATUS_WITNESS; }
         }
     }
     double p1u = (mu_lo <= v1 && v1 <= mu_hi) ? 1.0 : fmax(p1_max_k3(v1, mu_lo), p1_max_k3(v1, mu_hi));
     int cap = max_nodes * 2 + 64;
     Box1D *heap = (Box1D *)malloc((size_t)cap * sizeof(Box1D));
+    if (!heap) { work_free(&W); return BG_STATUS_ERROR; }
     Strip1K3 S1 = {NULL, 0, {0}, 0};
     int hsz = 0, n_init = 16;
+    int status = BG_STATUS_UNRESOLVED;
+    double out_h = hint_p1;
     for (int i = 0; i < n_init; i++) {
-        double t0 = p1u * i / n_init, t1 = p1u * (i + 1) / n_init, fm; int mf;
-        double ub = eval_box_ub_fast_k3(&W, &S1, v1, mu_lo, mu_hi, t0, t1, alpha, a, b, &fm, &mf, 0); ue++;
-        if (mf && fm > alpha) { strip1_k3_free(&S1); free(heap); work_free(&W); *out_hint_p1 = 0.5*(t0+t1); *out_pe = pe; *out_ue = ue; return 0; }
-        if (ub > alpha) { Box1D bx = {ub, t0, t1}; hpush1(heap, &hsz, cap, bx); }
+        double t0 = p1u * i / n_init, t1 = p1u * (i + 1) / n_init, fm, tm_a; int mf;
+        double ub = eval_box_ub_fast_k3(&W, &S1, v1, mu_lo, mu_hi, t0, t1, alpha, a, b, &fm, &tm_a, &mf, 0); ue++;
+        if (mf && fm > alpha) { out_h = tm_a; status = BG_STATUS_WITNESS; goto cleanup; }
+        if (!isfinite(ub)) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
+        if (ub > alpha) {
+            Box1D bx = {ub, t0, t1};
+            if (!hpush1(heap, &hsz, cap, bx)) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
+        }
     }
-    int nodes = 0, cert = 0; double out_h = hint_p1;
-    while (hsz > 0 && nodes < max_nodes) {
+    int nodes = 0;
+    while (hsz > 0) {
+        if (nodes >= max_nodes) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
         Box1D cur = hpop1(heap, &hsz);
-        if (cur.ub <= alpha) { cert = 1; break; }
-        if (cur.t1 - cur.t0 < 1e-9) { out_h = 0.5*(cur.t0+cur.t1); cert = 0; break; }
-        double tm = 0.5*(cur.t0+cur.t1), fm1, fm2; int mf1, mf2;
-        double u1 = eval_box_ub_fast_k3(&W, &S1, v1, mu_lo, mu_hi, cur.t0, tm, alpha, a, b, &fm1, &mf1, 0); ue++;
-        if (mf1 && fm1 > alpha) { out_h = 0.5*(cur.t0+tm); cert = 0; break; }
-        if (u1 > alpha) { Box1D bx = {u1, cur.t0, tm}; hpush1(heap, &hsz, cap, bx); }
-        double u2 = eval_box_ub_fast_k3(&W, &S1, v1, mu_lo, mu_hi, tm, cur.t1, alpha, a, b, &fm2, &mf2, 0); ue++;
-        if (mf2 && fm2 > alpha) { out_h = 0.5*(tm+cur.t1); cert = 0; break; }
-        if (u2 > alpha) { Box1D bx = {u2, tm, cur.t1}; hpush1(heap, &hsz, cap, bx); }
+        if (cur.ub <= alpha) { status = BG_STATUS_EXCLUDED; goto cleanup; }
+        if (cur.t1 - cur.t0 < 1e-9) { out_h = 0.5 * (cur.t0 + cur.t1); status = BG_STATUS_UNRESOLVED; goto cleanup; }
+        double tm = 0.5 * (cur.t0 + cur.t1), fm1, fm2, ta1, ta2; int mf1, mf2;
+        double u1 = eval_box_ub_fast_k3(&W, &S1, v1, mu_lo, mu_hi, cur.t0, tm, alpha, a, b, &fm1, &ta1, &mf1, 0); ue++;
+        if (mf1 && fm1 > alpha) { out_h = ta1; status = BG_STATUS_WITNESS; goto cleanup; }
+        if (!isfinite(u1)) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
+        if (u1 > alpha) {
+            Box1D bx = {u1, cur.t0, tm};
+            if (!hpush1(heap, &hsz, cap, bx)) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
+        }
+        double u2 = eval_box_ub_fast_k3(&W, &S1, v1, mu_lo, mu_hi, tm, cur.t1, alpha, a, b, &fm2, &ta2, &mf2, 0); ue++;
+        if (mf2 && fm2 > alpha) { out_h = ta2; status = BG_STATUS_WITNESS; goto cleanup; }
+        if (!isfinite(u2)) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
+        if (u2 > alpha) {
+            Box1D bx = {u2, tm, cur.t1};
+            if (!hpush1(heap, &hsz, cap, bx)) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
+        }
         nodes++;
     }
-    if (hsz == 0) cert = 1;
+    status = BG_STATUS_EXCLUDED;
+
+cleanup:
     strip1_k3_free(&S1); free(heap); work_free(&W);
     *out_hint_p1 = out_h; *out_pe = pe; *out_ue = ue;
-    return cert;
+    return status;
 }
 
 /* ══════════════════════════════════════════════════════════════════════════════
- *  5. k = 4 ENGINE (ZERO-TRANSCENDENTAL PASCAL TABLES + LOG-CONCAVE INTEGRAL MVT)
+ *  5. k = 4 ENGINE (PASCAL TABLES + LOG-CONCAVE INTEGRAL MVT)
  * ══════════════════════════════════════════════════════════════════════════════ */
 
 static inline int feasible_k4_box(double v1, double v2, double mu_lo, double mu_hi, double x0, double y0) {
@@ -1331,14 +1406,14 @@ static inline void k4_box_params(
     *p3_max = fmax(0.0, fmin(1.0, mu_hi - v1*x0 - v2*y0));
     if (*p3_min > *p3_max) { double t = *p3_min; *p3_min = *p3_max; *p3_max = t; }
     double dr_min = 1.0 - mu_lo + v1*x1 + v2*y0;
-    *r_min = (y0 <= 0.0) ? 0.0 : ((dr_min <= 1e-15) ? 1.0 : fmin(1.0, y0 / dr_min));
+    *r_min = (y0 <= 0.0) ? 0.0 : ((dr_min <= 1e-15) ? 0.0 : fmin(1.0, y0 / dr_min));
     double dr_max = 1.0 - mu_hi + v1*x0 + v2*y1;
-    *r_max = (y1 <= 0.0) ? 0.0 : ((dr_max <= 1e-15) ? 1.0 : fmin(1.0, y1 / dr_max));
+    *r_max = (y1 <= 0.0) ? 0.0 : ((dr_max <= y1 || dr_max <= 1e-15) ? 1.0 : fmin(1.0, y1 / dr_max));
     if (*r_min > *r_max) { double t = *r_min; *r_min = *r_max; *r_max = t; }
     double dq_min = 1.0 - mu_lo + v1*x0 - (1.0 - v2)*y0;
-    *q_min = (x0 <= 0.0) ? 0.0 : ((dq_min <= 1e-15) ? 1.0 : fmin(1.0, x0 / dq_min));
+    *q_min = (x0 <= 0.0) ? 0.0 : ((dq_min <= 1e-15) ? 0.0 : fmin(1.0, x0 / dq_min));
     double dq_max = 1.0 - mu_hi + v1*x1 - (1.0 - v2)*y1;
-    *q_max = (x1 <= 0.0) ? 0.0 : ((dq_max <= 1e-15) ? 1.0 : fmin(1.0, x1 / dq_max));
+    *q_max = (x1 <= 0.0) ? 0.0 : ((dq_max <= x1 || dq_max <= 1e-15) ? 1.0 : fmin(1.0, x1 / dq_max));
     if (*q_min > *q_max) { double t = *q_min; *q_min = *q_max; *q_max = t; }
 }
 
@@ -1351,9 +1426,9 @@ static double eval_prob_grad_k4_w(
     double p3 = fmax(0.0, fmin(1.0, mu - v1*p1 - v2*p2));
     double p0 = fmax(0.0, 1.0 - p1 - p2 - p3);
     double s012 = 1.0 - p3;
-    double r = (p2 <= 0.0) ? 0.0 : ((s012 <= 1e-15) ? 1.0 : fmin(1.0, p2 / s012));
+    double r = (p2 <= 0.0) ? 0.0 : ((s012 <= 0.0) ? 1.0 : fmin(1.0, p2 / s012));
     double s01 = s012 - p2;
-    double q = (p1 <= 0.0) ? 0.0 : ((s01 <= 1e-15) ? 1.0 : fmin(1.0, p1 / s01));
+    double q = (p1 <= 0.0) ? 0.0 : ((s01 <= 0.0) ? 1.0 : fmin(1.0, p1 / s01));
 
     double pmf3[MAX_PASCAL_N + 1]; int j3_lo, j3_hi;
     binom_pmf_1d_box(nm1, p3, p3, pmf3, &j3_lo, &j3_hi);
@@ -1388,7 +1463,7 @@ static double eval_prob_grad_k4_w(
     return p0*g0 + p1*g1 + p2*g2 + p3*g3;
 }
 
-/* ZERO-TRANSCENDENTAL k=4 box UB1 (pure FMA + L1 lookups!) */
+/* Nested unimodal-binomial box bound UB_1 for k = 4 with explicit tail-truncation slack. */
 static double eval_box_ub1_k4_w(
     Work *W, double v1, double v2, double mu_lo, double mu_hi,
     double x0, double x1, double y0, double y1,
@@ -1415,8 +1490,12 @@ static double eval_box_ub1_k4_w(
         for (int c2 = j2_lo; c2 <= j2_hi; c2++) {
             sub += r2[c2] * tbl_cond(W->sf_q, W->cdf_q, s, rem3 - c2, (int)ar[c2], (int)br[c2]);
         }
+        int omitted2 = (j2_lo <= j2_hi) ? (j2_lo + (rem3 - j2_hi)) : (rem3 + 1);
+        sub += (double)omitted2 * PMF_TRUNC_EPS;
         total += pmf3[c3] * sub;
     }
+    int omitted3 = (j3_lo <= j3_hi) ? (j3_lo + (n - j3_hi)) : (n + 1);
+    total += (double)omitted3 * (double)(n + 1) * PMF_TRUNC_EPS;
     return total;
 }
 
@@ -1427,9 +1506,9 @@ static double eval_prob_only_k4_w(
     int n = W->n, s = W->stride;
     double p3 = fmax(0.0, fmin(1.0, mu - v1*p1 - v2*p2));
     double s012 = 1.0 - p3;
-    double r = (p2 <= 0.0) ? 0.0 : ((s012 <= 1e-15) ? 1.0 : fmin(1.0, p2 / s012));
+    double r = (p2 <= 0.0) ? 0.0 : ((s012 <= 0.0) ? 1.0 : fmin(1.0, p2 / s012));
     double s01 = s012 - p2;
-    double q = (p1 <= 0.0) ? 0.0 : ((s01 <= 1e-15) ? 1.0 : fmin(1.0, p1 / s01));
+    double q = (p1 <= 0.0) ? 0.0 : ((s01 <= 0.0) ? 1.0 : fmin(1.0, p1 / s01));
 
     double pmf3[MAX_PASCAL_N + 1]; int j3_lo, j3_hi;
     binom_pmf_1d_box(n, p3, p3, pmf3, &j3_lo, &j3_hi);
@@ -1464,13 +1543,14 @@ typedef struct {
     int built;
 } Strip1K4;
 
-static void strip1_k4_build(Strip1K4 *S, int n, double v1, double v2, const int64_t *a, const int64_t *b) {
+static int strip1_k4_build(Strip1K4 *S, int n, double v1, double v2, const int64_t *a, const int64_t *b) {
     ensure_peak_table();
     S->pts = NULL; S->len = 0; S->built = 1;
-    if (n < 2 || n > MAX_PASCAL_N) return;
+    if (n < 2 || n > MAX_PASCAL_N) return n == 1;
     int nm1 = n - 1, s = n + 1, PS = MAX_PASCAL_N + 1;
     int cap = n * n + 64;
-    S->pts = (S1K4Pt *)malloc((size_t)cap * sizeof(S1K4Pt));
+    S->pts = malloc((size_t)cap * sizeof(*S->pts));
+    if (!S->pts) return 0;
     for (int c3 = 0; c3 <= nm1; c3++) {
         S->c3_start[c3] = S->len;
         int rem3 = nm1 - c3;
@@ -1509,7 +1589,9 @@ static void strip1_k4_build(Strip1K4 *S, int n, double v1, double v2, const int6
                     if (d1 == 0.0 && d2 == 0.0 && dmu == 0.0) continue;
                     if (S->len >= cap) {
                         cap *= 2;
-                        S->pts = (S1K4Pt *)realloc(S->pts, (size_t)cap * sizeof(S1K4Pt));
+                        void *grown = realloc(S->pts, (size_t)cap * sizeof(*S->pts));
+                        if (!grown) return 0;
+                        S->pts = grown;
                     }
                     double lcoef = G_LFACT[nm1] - G_LFACT[c0] - G_LFACT[c1] - G_LFACT[c2] - G_LFACT[c3];
                     double coef = (nm1 <= 100) ? exp(lcoef) : 0.0;
@@ -1522,11 +1604,12 @@ static void strip1_k4_build(Strip1K4 *S, int n, double v1, double v2, const int6
         }
     }
     S->c3_start[nm1 + 1] = S->len;
+    return 1;
 }
 
 static void strip1_k4_free(Strip1K4 *S) { if (S->pts) free(S->pts); S->pts = NULL; S->len = 0; S->built = 0; }
 
-/* Certified Log-Concave Integral MVT (LMI) upper bound + certified [G_lo, G_hi] for k = 4 */
+/* Log-Concave Integral MVT (LMI) upper bound + [G_lo, G_hi] for k = 4 */
 static double eval_box_ub_lmi_k4_w(
     Work *W, const Strip1K4 *S, double v1, double v2, double mu_lo, double mu_hi,
     double x0, double x1, double y0, double y1,
@@ -1535,7 +1618,7 @@ static double eval_box_ub_lmi_k4_w(
 ) {
     int n = W->n, nm1 = n - 1, PS = MAX_PASCAL_N + 1;
     double dm = (double)nm1;
-    int vary_mu = (mu_hi > mu_lo + 1e-15);
+    int vary_mu = (mu_hi > mu_lo);
     int use_pow = (nm1 <= 100);
 
     double pc[4];
@@ -1769,12 +1852,12 @@ static double eval_box_ub_fast_k4(
     if (!feasible_k4_box(v1, v2, mu_lo, mu_hi, x0, y0)) return 0.0;
 
     double ub1 = eval_box_ub1_k4_w(W, v1, v2, mu_lo, mu_hi, x0, x1, y0, y1, a, b);
-    if (!force_lmi && ub1 <= alpha) return ub1; /* FAST EARLY EXIT — 1 pass only! */
+    if (!force_lmi && ub1 <= alpha) return ub1;
 
     double mu_m = 0.5 * (mu_lo + mu_hi);
     double xm = 0.5 * (x0 + x1), ym = 0.5 * (y0 + y1);
     double p3_b = mu_m - v1*x0 - v2*y0, p0_b = (1.0 - mu_m) - (1.0 - v1)*x0 - (1.0 - v2)*y0;
-    if (p3_b < -1e-13 || p0_b < -1e-13) {
+    if (p3_b < 0.0 || p0_b < 0.0) {
         if (mu_hi - v1*x0 - v2*y0 >= 0.0 && (1.0 - mu_hi) - (1.0-v1)*x0 - (1.0-v2)*y0 >= 0.0) mu_m = mu_hi;
         else if (mu_lo - v1*x0 - v2*y0 >= 0.0 && (1.0 - mu_lo) - (1.0-v1)*x0 - (1.0-v2)*y0 >= 0.0) mu_m = mu_lo;
         else return ub1;
@@ -1782,8 +1865,8 @@ static double eval_box_ub_fast_k4(
     }
     double dp3 = v1*(xm - x0) + v2*(ym - y0), dp0 = (1.0 - v1)*(xm - x0) + (1.0 - v2)*(ym - y0);
     double lam = 1.0;
-    if (dp3 > 1e-15 && p3_b < dp3) lam = fmin(lam, fmax(0.0, p3_b / dp3));
-    if (dp0 > 1e-15 && p0_b < dp0) lam = fmin(lam, fmax(0.0, p0_b / dp0));
+    if (dp3 > 0.0 && p3_b < dp3) lam = fmin(lam, fmax(0.0, p3_b / dp3));
+    if (dp0 > 0.0 && p0_b < dp0) lam = fmin(lam, fmax(0.0, p0_b / dp0));
     if (lam < 1.0 && p3_b > 1e-12 && p0_b > 1e-12) lam *= 0.95;
     double xc = x0 + lam*(xm - x0), yc = y0 + lam*(ym - y0);
 
@@ -1792,7 +1875,7 @@ static double eval_box_ub_fast_k4(
         double fc = eval_prob_only_k4_w(W, v1, v2, mu_m, xc, yc, a, b);
         *out_has_a = 1; *out_ax = xc; *out_ay = yc; *out_f = fc;
         if (!force_lmi && fc > alpha) return ub1;
-        if (!S1->built) strip1_k4_build(S1, W->n, v1, v2, a, b);
+        if (!S1->built && !strip1_k4_build(S1, W->n, v1, v2, a, b)) return NAN;
         double ub_lmi = eval_box_ub_lmi_k4_w(W, S1, v1, v2, mu_lo, mu_hi, x0, x1, y0, y1,
                                              mu_m, xc, yc, fc, force_lmi ? 0.0 : alpha, out_glo, out_ghi);
         *out_has_g = (mu_lo == mu_hi && out_glo && out_ghi);
@@ -1804,7 +1887,8 @@ static double eval_box_ub_fast_k4(
 /* Public verification wrappers for k = 4 (force_lmi=1 directly tests LMI bound & full grad intervals) */
 double eval_prob_grad_k4_c(int n, double v1, double v2, double mu, double p1, double p2, const int64_t *a, const int64_t *b, double *g1, double *g2, double *gmu) {
     if (n < 1 || n > MAX_PASCAL_N) return NAN;
-    Work W; work_init(&W, n);
+    Work W;
+    if (!work_init(&W, n)) return NAN;
     double r = eval_prob_grad_k4_w(&W, v1, v2, mu, p1, p2, a, b, g1, g2, gmu);
     work_free(&W); return r;
 }
@@ -1815,7 +1899,8 @@ double eval_box_ub_lmi_k4_c(
     double *f, double *ax, double *ay, double *out_glo, double *out_ghi, int *out_has_g, int *ha
 ) {
     if (n < 1 || n > MAX_PASCAL_N) return NAN;
-    Work W; work_init(&W, n);
+    Work W;
+    if (!work_init(&W, n)) return NAN;
     Strip1K4 S1 = {NULL, 0, {0}, 0};
     double glo[2] = {0.0, 0.0}, ghi[2] = {0.0, 0.0}; int hg = 0;
     double r = eval_box_ub_fast_k4(&W, &S1, v1, v2, mu_lo, mu_hi, x0, x1, y0, y1, 0.0, a, b, f, ax, ay, glo, ghi, &hg, ha, 1);
@@ -1835,17 +1920,18 @@ static inline int push_k4_box(
     const int64_t *a, const int64_t *b,
     double *best_v, double *bp1, double *bp2, int *ue
 ) {
-    if (!feasible_k4_box(v1, v2, mu_lo, mu_hi, x0, y0)) return 0;
+    if (!feasible_k4_box(v1, v2, mu_lo, mu_hi, x0, y0)) return BG_PUSH_PRUNED;
     double fc, ax, ay, glo[2], ghi[2]; int has_a, has_g;
     double ub = eval_box_ub_fast_k4(W, S1, v1, v2, mu_lo, mu_hi, x0, x1, y0, y1, alpha, a, b,
                                     &fc, &ax, &ay, glo, ghi, &has_g, &has_a, 0);
     (*ue)++;
     if (has_a && fc > *best_v) { *best_v = fc; *bp1 = ax; *bp2 = ay; }
-    if (has_a && fc > alpha) return 1;
-    if (ub <= alpha) return 0;
+    if (has_a && fc > alpha) return BG_PUSH_WITNESS;
+    if (!isfinite(ub)) return BG_PUSH_UNRESOLVED;
+    if (ub <= alpha) return BG_PUSH_PRUNED;
 
     if (has_g && mu_lo == mu_hi) {
-        int full_feas = (mu_lo - v1*x1 - v2*y1 >= -1e-13) && ((1.0 - mu_lo) - (1.0 - v1)*x1 - (1.0 - v2)*y1 >= -1e-13);
+        int full_feas = (mu_lo - v1*x1 - v2*y1 >= 0.0) && ((1.0 - mu_lo) - (1.0 - v1)*x1 - (1.0 - v2)*y1 >= 0.0);
         int col = 0;
         if (x1 > x0) { if (ghi[0] < -1e-12) { x1 = x0; col = 1; } else if (full_feas && glo[0] > 1e-12) { x0 = x1; col = 1; } }
         if (y1 > y0) { if (ghi[1] < -1e-12) { y1 = y0; col = 1; } else if (full_feas && glo[1] > 1e-12) { y0 = y1; col = 1; } }
@@ -1854,13 +1940,14 @@ static inline int push_k4_box(
                                      &fc, &ax, &ay, glo, ghi, &has_g, &has_a, 0);
             (*ue)++;
             if (has_a && fc > *best_v) { *best_v = fc; *bp1 = ax; *bp2 = ay; }
-            if (has_a && fc > alpha) return 1;
-            if (ub <= alpha) return 0;
+            if (has_a && fc > alpha) return BG_PUSH_WITNESS;
+            if (!isfinite(ub)) return BG_PUSH_UNRESOLVED;
+            if (ub <= alpha) return BG_PUSH_PRUNED;
         }
     }
     Box2D bx = {ub, x0, x1, y0, y1};
-    hpush2(heap, hsz, cap, bx);
-    return 0;
+    if (!hpush2(heap, hsz, cap, bx)) return BG_PUSH_UNRESOLVED;
+    return BG_PUSH_QUEUED;
 }
 
 /* Probe feasible seeds + 5 steps of projected gradient ascent at fixed mu; returns 1 if witness > alpha found. */
@@ -1886,8 +1973,8 @@ static int warmstart_k4_w(
     for (int it = 0; it < 5; it++) {
         double gn = hypot(cg1, cg2); if (gn < 1e-8) break;
         double nx = fmax(0.0, cx + step * cg1 / gn), ny = fmax(0.0, cy + step * cg2 / gn);
-        double sp3 = v1*nx + v2*ny; if (sp3 > mu && sp3 > 1e-15) { double sc = mu / sp3; nx *= sc; ny *= sc; }
-        double sp0 = (1.0-v1)*nx + (1.0-v2)*ny; if (sp0 > 1.0 - mu && sp0 > 1e-15) { double sc = (1.0 - mu) / sp0; nx *= sc; ny *= sc; }
+        double sp3 = v1*nx + v2*ny; if (sp3 > mu && sp3 > 0.0) { double sc = mu / sp3; nx *= sc; ny *= sc; }
+        double sp0 = (1.0-v1)*nx + (1.0-v2)*ny; if (sp0 > 1.0 - mu && sp0 > 0.0) { double sc = (1.0 - mu) / sp0; nx *= sc; ny *= sc; }
         double ng1, ng2;
         double nv = eval_prob_grad_k4_w(W, v1, v2, mu, nx, ny, a, b, &ng1, &ng2, NULL); (*pe)++;
         if (nv > alpha) { *best_v_out = nv; *bp1 = nx; *bp2 = ny; return 1; }
@@ -1903,50 +1990,64 @@ int certified_point_k4_c(
     const double *wp1, const double *wp2, int nw, int max_nodes,
     double *out_p1, double *out_p2, int *out_pe, int *out_ue
 ) {
-    if (n < 1 || n > MAX_PASCAL_N) return -1;
-    Work W; work_init(&W, n);
+    if (n < 1 || n > MAX_PASCAL_N || max_nodes < 0) return BG_STATUS_ERROR;
+    Work W;
+    if (!work_init(&W, n)) return BG_STATUS_ERROR;
     int pe = 0, ue = 0;
     double best_v = -1.0, bp1 = 0.0, bp2 = 0.0;
     if (warmstart_k4_w(&W, v1, v2, mu, alpha, a, b, wp1, wp2, nw, &best_v, &bp1, &bp2, &pe)) {
-        work_free(&W); *out_p1 = bp1; *out_p2 = bp2; *out_pe = pe; *out_ue = ue; return 1;
+        work_free(&W); *out_p1 = bp1; *out_p2 = bp2; *out_pe = pe; *out_ue = ue; return BG_STATUS_WITNESS;
     }
 
     double c1 = fmax(0.0, fmin(1.0, fmin(mu/v1, (1.0-mu)/(1.0-v1))));
     double c2 = fmax(0.0, fmin(1.0, fmin(mu/v2, (1.0-mu)/(1.0-v2))));
     int cap = max_nodes * 2 + 128;
     Box2D *heap = (Box2D *)malloc((size_t)cap * sizeof(Box2D));
+    if (!heap) { work_free(&W); return BG_STATUS_ERROR; }
     Strip1K4 S1 = {NULL, 0, {0}, 0};
-    int hsz = 0, g = 6;
+    int hsz = 0, g = 6, status = BG_STATUS_UNRESOLVED;
     for (int i = 0; i < g; i++) {
         double x0 = c1*i/g, x1 = c1*(i+1)/g;
         for (int j = 0; j < g; j++) {
             double y0 = c2*j/g, y1 = c2*(j+1)/g;
-            if (push_k4_box(&W, &S1, heap, &hsz, cap, v1, v2, mu, mu, alpha, x0, x1, y0, y1, a, b, &best_v, &bp1, &bp2, &ue)) {
-                strip1_k4_free(&S1); free(heap); work_free(&W); *out_p1 = bp1; *out_p2 = bp2; *out_pe = pe; *out_ue = ue; return 1;
-            }
+            int rc = push_k4_box(&W, &S1, heap, &hsz, cap, v1, v2, mu, mu, alpha, x0, x1, y0, y1, a, b, &best_v, &bp1, &bp2, &ue);
+            if (rc == BG_PUSH_WITNESS) { status = BG_STATUS_WITNESS; goto cleanup; }
+            if (rc == BG_PUSH_UNRESOLVED) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
         }
     }
-    int nodes = 0, result = 0;
-    while (hsz > 0 && nodes < max_nodes) {
+    int nodes = 0;
+    while (hsz > 0) {
+        if (nodes >= max_nodes) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
         Box2D cur = hpop2(heap, &hsz);
-        if (cur.ub <= alpha) { result = 0; break; }
+        if (cur.ub <= alpha) { status = BG_STATUS_EXCLUDED; goto cleanup; }
         double dx = cur.x1 - cur.x0, dy = cur.y1 - cur.y0;
-        if (dx < 1e-8 && dy < 1e-8) { bp1 = 0.5*(cur.x0+cur.x1); bp2 = 0.5*(cur.y0+cur.y1); result = 1; break; }
+        if (dx < 1e-8 && dy < 1e-8) { bp1 = 0.5*(cur.x0+cur.x1); bp2 = 0.5*(cur.y0+cur.y1); status = BG_STATUS_UNRESOLVED; goto cleanup; }
+        int r1, r2;
         if (dx >= dy) {
             double xm = 0.5*(cur.x0+cur.x1);
-            if (push_k4_box(&W,&S1,heap,&hsz,cap,v1,v2,mu,mu,alpha,cur.x0,xm,cur.y0,cur.y1,a,b,&best_v,&bp1,&bp2,&ue) ||
-                push_k4_box(&W,&S1,heap,&hsz,cap,v1,v2,mu,mu,alpha,xm,cur.x1,cur.y0,cur.y1,a,b,&best_v,&bp1,&bp2,&ue)) { result = 1; break; }
+            r1 = push_k4_box(&W,&S1,heap,&hsz,cap,v1,v2,mu,mu,alpha,cur.x0,xm,cur.y0,cur.y1,a,b,&best_v,&bp1,&bp2,&ue);
+            if (r1 == BG_PUSH_WITNESS) { status = BG_STATUS_WITNESS; goto cleanup; }
+            if (r1 == BG_PUSH_UNRESOLVED) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
+            r2 = push_k4_box(&W,&S1,heap,&hsz,cap,v1,v2,mu,mu,alpha,xm,cur.x1,cur.y0,cur.y1,a,b,&best_v,&bp1,&bp2,&ue);
+            if (r2 == BG_PUSH_WITNESS) { status = BG_STATUS_WITNESS; goto cleanup; }
+            if (r2 == BG_PUSH_UNRESOLVED) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
         } else {
             double ym = 0.5*(cur.y0+cur.y1);
-            if (push_k4_box(&W,&S1,heap,&hsz,cap,v1,v2,mu,mu,alpha,cur.x0,cur.x1,cur.y0,ym,a,b,&best_v,&bp1,&bp2,&ue) ||
-                push_k4_box(&W,&S1,heap,&hsz,cap,v1,v2,mu,mu,alpha,cur.x0,cur.x1,ym,cur.y1,a,b,&best_v,&bp1,&bp2,&ue)) { result = 1; break; }
+            r1 = push_k4_box(&W,&S1,heap,&hsz,cap,v1,v2,mu,mu,alpha,cur.x0,cur.x1,cur.y0,ym,a,b,&best_v,&bp1,&bp2,&ue);
+            if (r1 == BG_PUSH_WITNESS) { status = BG_STATUS_WITNESS; goto cleanup; }
+            if (r1 == BG_PUSH_UNRESOLVED) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
+            r2 = push_k4_box(&W,&S1,heap,&hsz,cap,v1,v2,mu,mu,alpha,cur.x0,cur.x1,ym,cur.y1,a,b,&best_v,&bp1,&bp2,&ue);
+            if (r2 == BG_PUSH_WITNESS) { status = BG_STATUS_WITNESS; goto cleanup; }
+            if (r2 == BG_PUSH_UNRESOLVED) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
         }
         nodes++;
     }
-    if (hsz > 0 && nodes >= max_nodes) result = 1;
+    status = BG_STATUS_EXCLUDED;
+
+cleanup:
     strip1_k4_free(&S1); free(heap); work_free(&W);
     *out_p1 = bp1; *out_p2 = bp2; *out_pe = pe; *out_ue = ue;
-    return result;
+    return status;
 }
 
 int certify_mubox_k4_c(
@@ -1955,14 +2056,15 @@ int certify_mubox_k4_c(
     const double *wp1, const double *wp2, int nw, int max_nodes,
     double *out_p1, double *out_p2, int *out_pe, int *out_ue
 ) {
-    if (n < 1 || n > MAX_PASCAL_N) return -1;
-    Work W; work_init(&W, n);
+    if (n < 1 || n > MAX_PASCAL_N || max_nodes < 0) return BG_STATUS_ERROR;
+    Work W;
+    if (!work_init(&W, n)) return BG_STATUS_ERROR;
     int pe = 0, ue = 0;
     double best_v = -1.0, bp1 = 0.0, bp2 = 0.0;
     double mus[2] = {mu_hi, mu_lo};
     for (int m = 0; m < 2; m++) {
         if (warmstart_k4_w(&W, v1, v2, mus[m], alpha, a, b, wp1, wp2, nw, &best_v, &bp1, &bp2, &pe)) {
-            work_free(&W); *out_p1 = bp1; *out_p2 = bp2; *out_pe = pe; *out_ue = ue; return 0;
+            work_free(&W); *out_p1 = bp1; *out_p2 = bp2; *out_pe = pe; *out_ue = ue; return BG_STATUS_WITNESS;
         }
     }
     double c1 = (mu_lo <= v1 && v1 <= mu_hi) ? 1.0 : fmax(fmin(mu_lo/v1,(1-mu_lo)/(1-v1)), fmin(mu_hi/v1,(1-mu_hi)/(1-v1)));
@@ -1971,42 +2073,55 @@ int certify_mubox_k4_c(
 
     int cap = max_nodes * 2 + 128;
     Box2D *heap = (Box2D *)malloc((size_t)cap * sizeof(Box2D));
+    if (!heap) { work_free(&W); return BG_STATUS_ERROR; }
     Strip1K4 S1 = {NULL, 0, {0}, 0};
-    int hsz = 0, g = 6;
+    int hsz = 0, g = 6, status = BG_STATUS_UNRESOLVED;
     for (int i = 0; i < g; i++) {
         double x0 = c1*i/g, x1 = c1*(i+1)/g;
         for (int j = 0; j < g; j++) {
             double y0 = c2*j/g, y1 = c2*(j+1)/g;
-            if (push_k4_box(&W,&S1,heap,&hsz,cap,v1,v2,mu_lo,mu_hi,alpha,x0,x1,y0,y1,a,b,&best_v,&bp1,&bp2,&ue)) {
-                strip1_k4_free(&S1); free(heap); work_free(&W); *out_p1 = bp1; *out_p2 = bp2; *out_pe = pe; *out_ue = ue; return 0;
-            }
+            int rc = push_k4_box(&W,&S1,heap,&hsz,cap,v1,v2,mu_lo,mu_hi,alpha,x0,x1,y0,y1,a,b,&best_v,&bp1,&bp2,&ue);
+            if (rc == BG_PUSH_WITNESS) { status = BG_STATUS_WITNESS; goto cleanup; }
+            if (rc == BG_PUSH_UNRESOLVED) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
         }
     }
-    int nodes = 0, cert = 0;
-    while (hsz > 0 && nodes < max_nodes) {
+    int nodes = 0;
+    while (hsz > 0) {
+        if (nodes >= max_nodes) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
         Box2D cur = hpop2(heap, &hsz);
-        if (cur.ub <= alpha) { cert = 1; break; }
+        if (cur.ub <= alpha) { status = BG_STATUS_EXCLUDED; goto cleanup; }
         double dx = cur.x1 - cur.x0, dy = cur.y1 - cur.y0;
-        if (dx < 1e-8 && dy < 1e-8) { cert = 0; break; }
+        if (dx < 1e-8 && dy < 1e-8) { bp1 = 0.5*(cur.x0+cur.x1); bp2 = 0.5*(cur.y0+cur.y1); status = BG_STATUS_UNRESOLVED; goto cleanup; }
+        int r1, r2;
         if (dx >= dy) {
             double xm = 0.5*(cur.x0+cur.x1);
-            if (push_k4_box(&W,&S1,heap,&hsz,cap,v1,v2,mu_lo,mu_hi,alpha,cur.x0,xm,cur.y0,cur.y1,a,b,&best_v,&bp1,&bp2,&ue) ||
-                push_k4_box(&W,&S1,heap,&hsz,cap,v1,v2,mu_lo,mu_hi,alpha,xm,cur.x1,cur.y0,cur.y1,a,b,&best_v,&bp1,&bp2,&ue)) { cert = 0; break; }
+            r1 = push_k4_box(&W,&S1,heap,&hsz,cap,v1,v2,mu_lo,mu_hi,alpha,cur.x0,xm,cur.y0,cur.y1,a,b,&best_v,&bp1,&bp2,&ue);
+            if (r1 == BG_PUSH_WITNESS) { status = BG_STATUS_WITNESS; goto cleanup; }
+            if (r1 == BG_PUSH_UNRESOLVED) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
+            r2 = push_k4_box(&W,&S1,heap,&hsz,cap,v1,v2,mu_lo,mu_hi,alpha,xm,cur.x1,cur.y0,cur.y1,a,b,&best_v,&bp1,&bp2,&ue);
+            if (r2 == BG_PUSH_WITNESS) { status = BG_STATUS_WITNESS; goto cleanup; }
+            if (r2 == BG_PUSH_UNRESOLVED) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
         } else {
             double ym = 0.5*(cur.y0+cur.y1);
-            if (push_k4_box(&W,&S1,heap,&hsz,cap,v1,v2,mu_lo,mu_hi,alpha,cur.x0,cur.x1,cur.y0,ym,a,b,&best_v,&bp1,&bp2,&ue) ||
-                push_k4_box(&W,&S1,heap,&hsz,cap,v1,v2,mu_lo,mu_hi,alpha,cur.x0,cur.x1,ym,cur.y1,a,b,&best_v,&bp1,&bp2,&ue)) { cert = 0; break; }
+            r1 = push_k4_box(&W,&S1,heap,&hsz,cap,v1,v2,mu_lo,mu_hi,alpha,cur.x0,cur.x1,cur.y0,ym,a,b,&best_v,&bp1,&bp2,&ue);
+            if (r1 == BG_PUSH_WITNESS) { status = BG_STATUS_WITNESS; goto cleanup; }
+            if (r1 == BG_PUSH_UNRESOLVED) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
+            r2 = push_k4_box(&W,&S1,heap,&hsz,cap,v1,v2,mu_lo,mu_hi,alpha,cur.x0,cur.x1,ym,cur.y1,a,b,&best_v,&bp1,&bp2,&ue);
+            if (r2 == BG_PUSH_WITNESS) { status = BG_STATUS_WITNESS; goto cleanup; }
+            if (r2 == BG_PUSH_UNRESOLVED) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
         }
         nodes++;
     }
-    if (hsz == 0) cert = 1;
+    status = BG_STATUS_EXCLUDED;
+
+cleanup:
     strip1_k4_free(&S1); free(heap); work_free(&W);
     *out_p1 = bp1; *out_p2 = bp2; *out_pe = pe; *out_ue = ue;
-    return cert;
+    return status;
 }
 
 /* ══════════════════════════════════════════════════════════════════════════════
- *  6. k = 5 ENGINE (ZERO-TRANSCENDENTAL PASCAL TABLES + LOG-CONCAVE INTEGRAL MVT)
+ *  6. k = 5 ENGINE (PASCAL TABLES + LOG-CONCAVE INTEGRAL MVT)
  * ══════════════════════════════════════════════════════════════════════════════ */
 
 static inline int feasible_k5_box(double v1, double v2, double v3, double mu_lo, double mu_hi, double x0, double y0, double z0) {
@@ -2024,19 +2139,19 @@ static inline void k5_box_params(
     *p4_max = fmax(0.0, fmin(1.0, mu_hi - v1*x0 - v2*y0 - v3*z0));
     if (*p4_min > *p4_max) { double t = *p4_min; *p4_min = *p4_max; *p4_max = t; }
     double d3_min = 1.0 - mu_lo + v1*x1 + v2*y1 + v3*z0;
-    *r3_min = (z0 <= 0.0) ? 0.0 : ((d3_min <= 1e-15) ? 1.0 : fmin(1.0, z0 / d3_min));
+    *r3_min = (z0 <= 0.0) ? 0.0 : ((d3_min <= 1e-15) ? 0.0 : fmin(1.0, z0 / d3_min));
     double d3_max = 1.0 - mu_hi + v1*x0 + v2*y0 + v3*z1;
-    *r3_max = (z1 <= 0.0) ? 0.0 : ((d3_max <= 1e-15) ? 1.0 : fmin(1.0, z1 / d3_max));
+    *r3_max = (z1 <= 0.0) ? 0.0 : ((d3_max <= z1 || d3_max <= 1e-15) ? 1.0 : fmin(1.0, z1 / d3_max));
     if (*r3_min > *r3_max) { double t = *r3_min; *r3_min = *r3_max; *r3_max = t; }
     double d2_min = 1.0 - mu_lo + v1*x1 + v2*y0 - (1.0 - v3)*z0;
-    *r2_min = (y0 <= 0.0) ? 0.0 : ((d2_min <= 1e-15) ? 1.0 : fmin(1.0, y0 / d2_min));
+    *r2_min = (y0 <= 0.0) ? 0.0 : ((d2_min <= 1e-15) ? 0.0 : fmin(1.0, y0 / d2_min));
     double d2_max = 1.0 - mu_hi + v1*x0 + v2*y1 - (1.0 - v3)*z1;
-    *r2_max = (y1 <= 0.0) ? 0.0 : ((d2_max <= 1e-15) ? 1.0 : fmin(1.0, y1 / d2_max));
+    *r2_max = (y1 <= 0.0) ? 0.0 : ((d2_max <= y1 || d2_max <= 1e-15) ? 1.0 : fmin(1.0, y1 / d2_max));
     if (*r2_min > *r2_max) { double t = *r2_min; *r2_min = *r2_max; *r2_max = t; }
     double dq_min = 1.0 - mu_lo + v1*x0 - (1.0 - v2)*y0 - (1.0 - v3)*z0;
-    *q_min = (x0 <= 0.0) ? 0.0 : ((dq_min <= 1e-15) ? 1.0 : fmin(1.0, x0 / dq_min));
+    *q_min = (x0 <= 0.0) ? 0.0 : ((dq_min <= 1e-15) ? 0.0 : fmin(1.0, x0 / dq_min));
     double dq_max = 1.0 - mu_hi + v1*x1 - (1.0 - v2)*y1 - (1.0 - v3)*z1;
-    *q_max = (x1 <= 0.0) ? 0.0 : ((dq_max <= 1e-15) ? 1.0 : fmin(1.0, x1 / dq_max));
+    *q_max = (x1 <= 0.0) ? 0.0 : ((dq_max <= x1 || dq_max <= 1e-15) ? 1.0 : fmin(1.0, x1 / dq_max));
     if (*q_min > *q_max) { double t = *q_min; *q_min = *q_max; *q_max = t; }
 }
 
@@ -2050,11 +2165,11 @@ static double eval_prob_grad_k5_w(
     double p4 = fmax(0.0, fmin(1.0, mu - v1*p1 - v2*p2 - v3*p3));
     double p0 = fmax(0.0, 1.0 - p1 - p2 - p3 - p4);
     double s0123 = 1.0 - p4;
-    double r3 = (p3 <= 0.0) ? 0.0 : ((s0123 <= 1e-15) ? 1.0 : fmin(1.0, p3 / s0123));
+    double r3 = (p3 <= 0.0) ? 0.0 : ((s0123 <= 0.0) ? 1.0 : fmin(1.0, p3 / s0123));
     double s012 = s0123 - p3;
-    double r2 = (p2 <= 0.0) ? 0.0 : ((s012 <= 1e-15) ? 1.0 : fmin(1.0, p2 / s012));
+    double r2 = (p2 <= 0.0) ? 0.0 : ((s012 <= 0.0) ? 1.0 : fmin(1.0, p2 / s012));
     double s01 = s012 - p2;
-    double q = (p1 <= 0.0) ? 0.0 : ((s01 <= 1e-15) ? 1.0 : fmin(1.0, p1 / s01));
+    double q = (p1 <= 0.0) ? 0.0 : ((s01 <= 0.0) ? 1.0 : fmin(1.0, p1 / s01));
 
     double pmf4[MAX_PASCAL_N + 1]; int j4_lo, j4_hi;
     binom_pmf_1d_box(nm1, p4, p4, pmf4, &j4_lo, &j4_hi);
@@ -2100,7 +2215,7 @@ static double eval_prob_grad_k5_w(
     return p0*g0 + p1*g1 + p2*g2 + p3*g3 + p4*g4;
 }
 
-/* ZERO-TRANSCENDENTAL k=5 box UB1! */
+/* Nested unimodal-binomial box bound UB_1 for k = 5 with explicit tail-truncation slack. */
 static double eval_box_ub1_k5_w(
     Work *W, double v1, double v2, double v3, double mu_lo, double mu_hi,
     double x0, double x1, double y0, double y1, double z0, double z1,
@@ -2134,10 +2249,16 @@ static double eval_box_ub1_k5_w(
             for (int c2 = j2_lo; c2 <= j2_hi; c2++) {
                 sub3 += r2row[c2] * tbl_cond(W->sf_q, W->cdf_q, s, rem3 - c2, (int)ar[c2], (int)br[c2]);
             }
+            int omitted2 = (j2_lo <= j2_hi) ? (j2_lo + (rem3 - j2_hi)) : (rem3 + 1);
+            sub3 += (double)omitted2 * PMF_TRUNC_EPS;
             sub4 += r3row[c3] * sub3;
         }
+        int omitted3 = (j3_lo <= j3_hi) ? (j3_lo + (rem4 - j3_hi)) : (rem4 + 1);
+        sub4 += (double)omitted3 * (double)(rem4 + 1) * PMF_TRUNC_EPS;
         total += pmf4[c4] * sub4;
     }
+    int omitted4 = (j4_lo <= j4_hi) ? (j4_lo + (n - j4_hi)) : (n + 1);
+    total += (double)omitted4 * (double)(n + 1) * (double)(n + 1) * PMF_TRUNC_EPS;
     return total;
 }
 
@@ -2149,11 +2270,11 @@ static double eval_prob_only_k5_w(
     int n = W->n, s = W->stride, s2 = s * s;
     double p4 = fmax(0.0, fmin(1.0, mu - v1*p1 - v2*p2 - v3*p3));
     double s0123 = 1.0 - p4;
-    double r3 = (p3 <= 0.0) ? 0.0 : ((s0123 <= 1e-15) ? 1.0 : fmin(1.0, p3 / s0123));
+    double r3 = (p3 <= 0.0) ? 0.0 : ((s0123 <= 0.0) ? 1.0 : fmin(1.0, p3 / s0123));
     double s012 = s0123 - p3;
-    double r2 = (p2 <= 0.0) ? 0.0 : ((s012 <= 1e-15) ? 1.0 : fmin(1.0, p2 / s012));
+    double r2 = (p2 <= 0.0) ? 0.0 : ((s012 <= 0.0) ? 1.0 : fmin(1.0, p2 / s012));
     double s01 = s012 - p2;
-    double q = (p1 <= 0.0) ? 0.0 : ((s01 <= 1e-15) ? 1.0 : fmin(1.0, p1 / s01));
+    double q = (p1 <= 0.0) ? 0.0 : ((s01 <= 0.0) ? 1.0 : fmin(1.0, p1 / s01));
 
     double pmf4[MAX_PASCAL_N + 1]; int j4_lo, j4_hi;
     binom_pmf_1d_box(n, p4, p4, pmf4, &j4_lo, &j4_hi);
@@ -2196,13 +2317,14 @@ typedef struct {
     int built;
 } Strip1K5;
 
-static void strip1_k5_build(Strip1K5 *S, int n, double v1, double v2, double v3, const int64_t *a, const int64_t *b) {
+static int strip1_k5_build(Strip1K5 *S, int n, double v1, double v2, double v3, const int64_t *a, const int64_t *b) {
     ensure_peak_table();
     S->pts = NULL; S->len = 0; S->built = 1;
-    if (n < 2 || n > MAX_PASCAL_N) return;
+    if (n < 2 || n > MAX_PASCAL_N) return n == 1;
     int nm1 = n - 1, s = n + 1, s2 = s * s, PS = MAX_PASCAL_N + 1;
     int cap = n * n * 4 + 128;
-    S->pts = (S1K5Pt *)malloc((size_t)cap * sizeof(S1K5Pt));
+    S->pts = malloc((size_t)cap * sizeof(*S->pts));
+    if (!S->pts) return 0;
     for (int c4 = 0; c4 <= nm1; c4++) {
         S->c4_start[c4] = S->len;
         int rem4 = nm1 - c4;
@@ -2248,7 +2370,9 @@ static void strip1_k5_build(Strip1K5 *S, int n, double v1, double v2, double v3,
                         if (d1 == 0.0 && d2 == 0.0 && d3 == 0.0 && dmu == 0.0) continue;
                         if (S->len >= cap) {
                             cap *= 2;
-                            S->pts = (S1K5Pt *)realloc(S->pts, (size_t)cap * sizeof(S1K5Pt));
+                            void *grown = realloc(S->pts, (size_t)cap * sizeof(*S->pts));
+                            if (!grown) return 0;
+                            S->pts = grown;
                         }
                         double lcoef = G_LFACT[nm1] - G_LFACT[c0] - G_LFACT[c1] - G_LFACT[c2] - G_LFACT[c3] - G_LFACT[c4];
                         double coef = (nm1 <= 100) ? exp(lcoef) : 0.0;
@@ -2263,11 +2387,12 @@ static void strip1_k5_build(Strip1K5 *S, int n, double v1, double v2, double v3,
         }
     }
     S->c4_start[nm1 + 1] = S->len;
+    return 1;
 }
 
 static void strip1_k5_free(Strip1K5 *S) { if (S->pts) free(S->pts); S->pts = NULL; S->len = 0; S->built = 0; }
 
-/* Certified Log-Concave Integral MVT (LMI) upper bound + certified [G_lo, G_hi] for k = 5 */
+/* Log-Concave Integral MVT (LMI) upper bound + [G_lo, G_hi] for k = 5 */
 static double eval_box_ub_lmi_k5_w(
     Work *W, const Strip1K5 *S, double v1, double v2, double v3, double mu_lo, double mu_hi,
     double x0, double x1, double y0, double y1, double z0, double z1,
@@ -2276,7 +2401,7 @@ static double eval_box_ub_lmi_k5_w(
 ) {
     int n = W->n, nm1 = n - 1, PS = MAX_PASCAL_N + 1;
     double dm = (double)nm1;
-    int vary_mu = (mu_hi > mu_lo + 1e-15);
+    int vary_mu = (mu_hi > mu_lo);
     int use_pow = (nm1 <= 100);
 
     double pc[5];
@@ -2532,12 +2657,12 @@ static double eval_box_ub_fast_k5(
     if (!feasible_k5_box(v1, v2, v3, mu_lo, mu_hi, x0, y0, z0)) return 0.0;
 
     double ub1 = eval_box_ub1_k5_w(W, v1, v2, v3, mu_lo, mu_hi, x0, x1, y0, y1, z0, z1, a, b);
-    if (!force_lmi && ub1 <= alpha) return ub1; /* FAST EARLY EXIT! */
+    if (!force_lmi && ub1 <= alpha) return ub1;
 
     double mu_m = 0.5*(mu_lo + mu_hi), xm = 0.5*(x0 + x1), ym = 0.5*(y0 + y1), zm = 0.5*(z0 + z1);
     double p4_b = mu_m - v1*x0 - v2*y0 - v3*z0;
     double p0_b = (1.0 - mu_m) - (1.0-v1)*x0 - (1.0-v2)*y0 - (1.0-v3)*z0;
-    if (p4_b < -1e-13 || p0_b < -1e-13) {
+    if (p4_b < 0.0 || p0_b < 0.0) {
         if (mu_hi - v1*x0 - v2*y0 - v3*z0 >= 0.0 && (1.0-mu_hi)-(1.0-v1)*x0-(1.0-v2)*y0-(1.0-v3)*z0 >= 0.0) mu_m = mu_hi;
         else if (mu_lo - v1*x0 - v2*y0 - v3*z0 >= 0.0 && (1.0-mu_lo)-(1.0-v1)*x0-(1.0-v2)*y0-(1.0-v3)*z0 >= 0.0) mu_m = mu_lo;
         else return ub1;
@@ -2547,8 +2672,8 @@ static double eval_box_ub_fast_k5(
     double dp4 = v1*(xm-x0) + v2*(ym-y0) + v3*(zm-z0);
     double dp0 = (1.0-v1)*(xm-x0) + (1.0-v2)*(ym-y0) + (1.0-v3)*(zm-z0);
     double lam = 1.0;
-    if (dp4 > 1e-15 && p4_b < dp4) lam = fmin(lam, fmax(0.0, p4_b / dp4));
-    if (dp0 > 1e-15 && p0_b < dp0) lam = fmin(lam, fmax(0.0, p0_b / dp0));
+    if (dp4 > 0.0 && p4_b < dp4) lam = fmin(lam, fmax(0.0, p4_b / dp4));
+    if (dp0 > 0.0 && p0_b < dp0) lam = fmin(lam, fmax(0.0, p0_b / dp0));
     if (lam < 1.0 && p4_b > 1e-12 && p0_b > 1e-12) lam *= 0.95;
     double xc = x0 + lam*(xm-x0), yc = y0 + lam*(ym-y0), zc = z0 + lam*(zm-z0);
 
@@ -2557,7 +2682,7 @@ static double eval_box_ub_fast_k5(
         double fc = eval_prob_only_k5_w(W, v1, v2, v3, mu_m, xc, yc, zc, a, b);
         *out_has_a = 1; *out_ax = xc; *out_ay = yc; *out_az = zc; *out_f = fc;
         if (!force_lmi && fc > alpha) return ub1;
-        if (!S1->built) strip1_k5_build(S1, W->n, v1, v2, v3, a, b);
+        if (!S1->built && !strip1_k5_build(S1, W->n, v1, v2, v3, a, b)) return NAN;
         double ub_lmi = eval_box_ub_lmi_k5_w(W, S1, v1, v2, v3, mu_lo, mu_hi, x0, x1, y0, y1, z0, z1,
                                              mu_m, xc, yc, zc, fc, force_lmi ? 0.0 : alpha, out_glo, out_ghi);
         *out_has_g = (mu_lo == mu_hi && out_glo && out_ghi);
@@ -2569,7 +2694,8 @@ static double eval_box_ub_fast_k5(
 /* Public verification wrappers for k = 5 (force_lmi=1 directly tests LMI bound & full grad intervals) */
 double eval_prob_grad_k5_c(int n, double v1, double v2, double v3, double mu, double p1, double p2, double p3, const int64_t *a, const int64_t *b, double *g1, double *g2, double *g3, double *gmu) {
     if (n < 1 || n > MAX_PASCAL_N) return NAN;
-    Work W; work_init(&W, n);
+    Work W;
+    if (!work_init(&W, n)) return NAN;
     double r = eval_prob_grad_k5_w(&W, v1, v2, v3, mu, p1, p2, p3, a, b, g1, g2, g3, gmu);
     work_free(&W); return r;
 }
@@ -2580,7 +2706,8 @@ double eval_box_ub_lmi_k5_c(
     double *f, double *ax, double *ay, double *az, double *out_glo, double *out_ghi, int *out_has_g, int *ha
 ) {
     if (n < 1 || n > MAX_PASCAL_N) return NAN;
-    Work W; work_init(&W, n);
+    Work W;
+    if (!work_init(&W, n)) return NAN;
     Strip1K5 S1 = {NULL, 0, {0}, 0};
     double glo[3] = {0,0,0}, ghi[3] = {0,0,0}; int hg = 0;
     double r = eval_box_ub_fast_k5(&W, &S1, v1, v2, v3, mu_lo, mu_hi, x0, x1, y0, y1, z0, z1, 0.0, a, b,
@@ -2601,18 +2728,19 @@ static inline int push_k5_box(
     const int64_t *a, const int64_t *b,
     double *best_v, double *bp1, double *bp2, double *bp3, int *ue
 ) {
-    if (!feasible_k5_box(v1, v2, v3, mu_lo, mu_hi, x0, y0, z0)) return 0;
+    if (!feasible_k5_box(v1, v2, v3, mu_lo, mu_hi, x0, y0, z0)) return BG_PUSH_PRUNED;
     double fc, ax, ay, az, glo[3], ghi[3]; int has_a, has_g;
     double ub = eval_box_ub_fast_k5(W, S1, v1, v2, v3, mu_lo, mu_hi, x0, x1, y0, y1, z0, z1, alpha, a, b,
                                     &fc, &ax, &ay, &az, glo, ghi, &has_g, &has_a, 0);
     (*ue)++;
     if (has_a && fc > *best_v) { *best_v = fc; *bp1 = ax; *bp2 = ay; *bp3 = az; }
-    if (has_a && fc > alpha) return 1;
-    if (ub <= alpha) return 0;
+    if (has_a && fc > alpha) return BG_PUSH_WITNESS;
+    if (!isfinite(ub)) return BG_PUSH_UNRESOLVED;
+    if (ub <= alpha) return BG_PUSH_PRUNED;
 
     if (has_g && mu_lo == mu_hi) {
-        int full_feas = (mu_lo - v1*x1 - v2*y1 - v3*z1 >= -1e-13)
-                     && ((1.0-mu_lo)-(1.0-v1)*x1-(1.0-v2)*y1-(1.0-v3)*z1 >= -1e-13);
+        int full_feas = (mu_lo - v1*x1 - v2*y1 - v3*z1 >= 0.0)
+                     && ((1.0-mu_lo)-(1.0-v1)*x1-(1.0-v2)*y1-(1.0-v3)*z1 >= 0.0);
         int col = 0;
         if (x1 > x0) { if (ghi[0] < -1e-12) { x1 = x0; col = 1; } else if (full_feas && glo[0] > 1e-12) { x0 = x1; col = 1; } }
         if (y1 > y0) { if (ghi[1] < -1e-12) { y1 = y0; col = 1; } else if (full_feas && glo[1] > 1e-12) { y0 = y1; col = 1; } }
@@ -2622,13 +2750,14 @@ static inline int push_k5_box(
                                      &fc, &ax, &ay, &az, glo, ghi, &has_g, &has_a, 0);
             (*ue)++;
             if (has_a && fc > *best_v) { *best_v = fc; *bp1 = ax; *bp2 = ay; *bp3 = az; }
-            if (has_a && fc > alpha) return 1;
-            if (ub <= alpha) return 0;
+            if (has_a && fc > alpha) return BG_PUSH_WITNESS;
+            if (!isfinite(ub)) return BG_PUSH_UNRESOLVED;
+            if (ub <= alpha) return BG_PUSH_PRUNED;
         }
     }
     Box3D bx = {ub, x0, x1, y0, y1, z0, z1};
-    hpush3(heap, hsz, cap, bx);
-    return 0;
+    if (!hpush3(heap, hsz, cap, bx)) return BG_PUSH_UNRESOLVED;
+    return BG_PUSH_QUEUED;
 }
 
 typedef struct {
@@ -2646,7 +2775,8 @@ typedef struct {
 
 typedef struct {
     BBK5Shared *sh;
-    int hit;
+    int found_witness;
+    int hit_unresolved;
     int ue;
     double best_v, bp1, bp2, bp3;
 } BBK5Worker;
@@ -2654,77 +2784,105 @@ typedef struct {
 static void *bb_k5_worker_fn(void *arg) {
     BBK5Worker *wk = (BBK5Worker *)arg;
     BBK5Shared *sh = wk->sh;
-    Work W; work_init(&W, sh->n);
-    int cap = sh->max_nodes + 256;
+    Work W;
+    if (!work_init(&W, sh->n)) {
+        wk->hit_unresolved = 1;
+        __atomic_store_n(&sh->stop, 1, __ATOMIC_RELEASE);
+        return NULL;
+    }
+    int cap = sh->max_nodes * 2 + 256;
     Box3D *heap = (Box3D *)malloc((size_t)cap * sizeof(Box3D));
-    int ue = 0, hit = 0;
+    int ue = 0, found_witness = 0, hit_unresolved = 0;
     double best_v = -1.0, bp1 = 0.0, bp2 = 0.0, bp3 = 0.0;
-    /* Cast away const only for signature compatibility; S1->built is already 1 so S1 is strictly read-only! */
+    if (!heap) {
+        hit_unresolved = 1;
+        __atomic_store_n(&sh->stop, 1, __ATOMIC_RELEASE);
+        work_free(&W);
+        wk->found_witness = 0; wk->hit_unresolved = 1; wk->ue = 0;
+        wk->best_v = best_v; wk->bp1 = bp1; wk->bp2 = bp2; wk->bp3 = bp3;
+        return NULL;
+    }
+    /* Cast away const only for signature compatibility; S1->built is already 1 so S1 is read-only. */
     Strip1K5 *S1_ro = (Strip1K5 *)sh->S1;
 
-    while (!__atomic_load_n(&sh->stop, __ATOMIC_RELAXED)) {
+    while (!__atomic_load_n(&sh->stop, __ATOMIC_ACQUIRE)) {
         int ci = __sync_fetch_and_add(&sh->next_cell, 1);
         if (ci >= sh->n_cells) break;
         const Box3D *root = &sh->cells[ci];
         int hsz = 0;
-        if (push_k5_box(&W, S1_ro, heap, &hsz, cap, sh->v1, sh->v2, sh->v3,
-                        sh->mu_lo, sh->mu_hi, sh->alpha,
-                        root->x0, root->x1, root->y0, root->y1, root->z0, root->z1,
-                        sh->a, sh->b, &best_v, &bp1, &bp2, &bp3, &ue)) {
-            hit = 1;
-            __atomic_store_n(&sh->stop, 1, __ATOMIC_RELAXED);
+        int rc0 = push_k5_box(&W, S1_ro, heap, &hsz, cap, sh->v1, sh->v2, sh->v3,
+                              sh->mu_lo, sh->mu_hi, sh->alpha,
+                              root->x0, root->x1, root->y0, root->y1, root->z0, root->z1,
+                              sh->a, sh->b, &best_v, &bp1, &bp2, &bp3, &ue);
+        if (rc0 == BG_PUSH_WITNESS) {
+            found_witness = 1;
+            __atomic_store_n(&sh->stop, 1, __ATOMIC_RELEASE);
+            break;
+        }
+        if (rc0 == BG_PUSH_UNRESOLVED) {
+            hit_unresolved = 1;
+            __atomic_store_n(&sh->stop, 1, __ATOMIC_RELEASE);
             break;
         }
         int local_nodes = 0;
         while (hsz > 0) {
-            if ((local_nodes & 15) == 0 && __atomic_load_n(&sh->stop, __ATOMIC_RELAXED)) break;
+            if ((local_nodes & 15) == 0 && __atomic_load_n(&sh->stop, __ATOMIC_ACQUIRE)) break;
+            if (__sync_fetch_and_add(&sh->total_nodes, 1) >= sh->max_nodes) {
+                hit_unresolved = 1;
+                __atomic_store_n(&sh->stop, 1, __ATOMIC_RELEASE);
+                break;
+            }
             Box3D cur = hpop3(heap, &hsz);
             if (cur.ub <= sh->alpha) break;
             double dx = cur.x1 - cur.x0, dy = cur.y1 - cur.y0, dz = cur.z1 - cur.z0;
             if (dx < 1e-7 && dy < 1e-7 && dz < 1e-7) {
                 bp1 = 0.5*(cur.x0+cur.x1); bp2 = 0.5*(cur.y0+cur.y1); bp3 = 0.5*(cur.z0+cur.z1);
-                hit = 1;
-                __atomic_store_n(&sh->stop, 1, __ATOMIC_RELAXED);
+                hit_unresolved = 1;
+                __atomic_store_n(&sh->stop, 1, __ATOMIC_RELEASE);
                 break;
             }
-            int ch_hit = 0;
+            int r1, r2;
             if (dx >= dy && dx >= dz) {
                 double xm = 0.5*(cur.x0+cur.x1);
-                ch_hit = push_k5_box(&W,S1_ro,heap,&hsz,cap,sh->v1,sh->v2,sh->v3,sh->mu_lo,sh->mu_hi,sh->alpha,cur.x0,xm,cur.y0,cur.y1,cur.z0,cur.z1,sh->a,sh->b,&best_v,&bp1,&bp2,&bp3,&ue)
-                      || push_k5_box(&W,S1_ro,heap,&hsz,cap,sh->v1,sh->v2,sh->v3,sh->mu_lo,sh->mu_hi,sh->alpha,xm,cur.x1,cur.y0,cur.y1,cur.z0,cur.z1,sh->a,sh->b,&best_v,&bp1,&bp2,&bp3,&ue);
+                r1 = push_k5_box(&W,S1_ro,heap,&hsz,cap,sh->v1,sh->v2,sh->v3,sh->mu_lo,sh->mu_hi,sh->alpha,cur.x0,xm,cur.y0,cur.y1,cur.z0,cur.z1,sh->a,sh->b,&best_v,&bp1,&bp2,&bp3,&ue);
+                if (r1 == BG_PUSH_WITNESS) { found_witness = 1; __atomic_store_n(&sh->stop, 1, __ATOMIC_RELEASE); break; }
+                if (r1 == BG_PUSH_UNRESOLVED) { hit_unresolved = 1; __atomic_store_n(&sh->stop, 1, __ATOMIC_RELEASE); break; }
+                r2 = push_k5_box(&W,S1_ro,heap,&hsz,cap,sh->v1,sh->v2,sh->v3,sh->mu_lo,sh->mu_hi,sh->alpha,xm,cur.x1,cur.y0,cur.y1,cur.z0,cur.z1,sh->a,sh->b,&best_v,&bp1,&bp2,&bp3,&ue);
+                if (r2 == BG_PUSH_WITNESS) { found_witness = 1; __atomic_store_n(&sh->stop, 1, __ATOMIC_RELEASE); break; }
+                if (r2 == BG_PUSH_UNRESOLVED) { hit_unresolved = 1; __atomic_store_n(&sh->stop, 1, __ATOMIC_RELEASE); break; }
             } else if (dy >= dz) {
                 double ym = 0.5*(cur.y0+cur.y1);
-                ch_hit = push_k5_box(&W,S1_ro,heap,&hsz,cap,sh->v1,sh->v2,sh->v3,sh->mu_lo,sh->mu_hi,sh->alpha,cur.x0,cur.x1,cur.y0,ym,cur.z0,cur.z1,sh->a,sh->b,&best_v,&bp1,&bp2,&bp3,&ue)
-                      || push_k5_box(&W,S1_ro,heap,&hsz,cap,sh->v1,sh->v2,sh->v3,sh->mu_lo,sh->mu_hi,sh->alpha,cur.x0,cur.x1,ym,cur.y1,cur.z0,cur.z1,sh->a,sh->b,&best_v,&bp1,&bp2,&bp3,&ue);
+                r1 = push_k5_box(&W,S1_ro,heap,&hsz,cap,sh->v1,sh->v2,sh->v3,sh->mu_lo,sh->mu_hi,sh->alpha,cur.x0,cur.x1,cur.y0,ym,cur.z0,cur.z1,sh->a,sh->b,&best_v,&bp1,&bp2,&bp3,&ue);
+                if (r1 == BG_PUSH_WITNESS) { found_witness = 1; __atomic_store_n(&sh->stop, 1, __ATOMIC_RELEASE); break; }
+                if (r1 == BG_PUSH_UNRESOLVED) { hit_unresolved = 1; __atomic_store_n(&sh->stop, 1, __ATOMIC_RELEASE); break; }
+                r2 = push_k5_box(&W,S1_ro,heap,&hsz,cap,sh->v1,sh->v2,sh->v3,sh->mu_lo,sh->mu_hi,sh->alpha,cur.x0,cur.x1,ym,cur.y1,cur.z0,cur.z1,sh->a,sh->b,&best_v,&bp1,&bp2,&bp3,&ue);
+                if (r2 == BG_PUSH_WITNESS) { found_witness = 1; __atomic_store_n(&sh->stop, 1, __ATOMIC_RELEASE); break; }
+                if (r2 == BG_PUSH_UNRESOLVED) { hit_unresolved = 1; __atomic_store_n(&sh->stop, 1, __ATOMIC_RELEASE); break; }
             } else {
                 double zm = 0.5*(cur.z0+cur.z1);
-                ch_hit = push_k5_box(&W,S1_ro,heap,&hsz,cap,sh->v1,sh->v2,sh->v3,sh->mu_lo,sh->mu_hi,sh->alpha,cur.x0,cur.x1,cur.y0,cur.y1,cur.z0,zm,sh->a,sh->b,&best_v,&bp1,&bp2,&bp3,&ue)
-                      || push_k5_box(&W,S1_ro,heap,&hsz,cap,sh->v1,sh->v2,sh->v3,sh->mu_lo,sh->mu_hi,sh->alpha,cur.x0,cur.x1,cur.y0,cur.y1,zm,cur.z1,sh->a,sh->b,&best_v,&bp1,&bp2,&bp3,&ue);
-            }
-            if (ch_hit) {
-                hit = 1;
-                __atomic_store_n(&sh->stop, 1, __ATOMIC_RELAXED);
-                break;
+                r1 = push_k5_box(&W,S1_ro,heap,&hsz,cap,sh->v1,sh->v2,sh->v3,sh->mu_lo,sh->mu_hi,sh->alpha,cur.x0,cur.x1,cur.y0,cur.y1,cur.z0,zm,sh->a,sh->b,&best_v,&bp1,&bp2,&bp3,&ue);
+                if (r1 == BG_PUSH_WITNESS) { found_witness = 1; __atomic_store_n(&sh->stop, 1, __ATOMIC_RELEASE); break; }
+                if (r1 == BG_PUSH_UNRESOLVED) { hit_unresolved = 1; __atomic_store_n(&sh->stop, 1, __ATOMIC_RELEASE); break; }
+                r2 = push_k5_box(&W,S1_ro,heap,&hsz,cap,sh->v1,sh->v2,sh->v3,sh->mu_lo,sh->mu_hi,sh->alpha,cur.x0,cur.x1,cur.y0,cur.y1,zm,cur.z1,sh->a,sh->b,&best_v,&bp1,&bp2,&bp3,&ue);
+                if (r2 == BG_PUSH_WITNESS) { found_witness = 1; __atomic_store_n(&sh->stop, 1, __ATOMIC_RELEASE); break; }
+                if (r2 == BG_PUSH_UNRESOLVED) { hit_unresolved = 1; __atomic_store_n(&sh->stop, 1, __ATOMIC_RELEASE); break; }
             }
             local_nodes++;
-            if ((local_nodes & 15) == 0) {
-                if (__sync_add_and_fetch(&sh->total_nodes, 16) >= sh->max_nodes) {
-                    hit = 1;
-                    __atomic_store_n(&sh->stop, 1, __ATOMIC_RELAXED);
-                    break;
-                }
-            }
         }
-        if (hit) break;
+        if (found_witness || hit_unresolved) break;
     }
 
     free(heap); work_free(&W);
-    wk->hit = hit; wk->ue = ue;
+    wk->found_witness = found_witness;
+    wk->hit_unresolved = hit_unresolved;
+    wk->ue = ue;
     wk->best_v = best_v; wk->bp1 = bp1; wk->bp2 = bp2; wk->bp3 = bp3;
     return NULL;
 }
 
-/* Returns 1 if witness found or budget exhausted (uncertified), 0 if 100% certified UB <= alpha. */
+/* Returns BG_STATUS_EXCLUDED (1) iff every feasible root cell was bounded <= alpha,
+ * BG_STATUS_WITNESS (0) if a feasible point with f > alpha was found,
+ * or BG_STATUS_UNRESOLVED (2) if stopped by node budget, small box, or heap capacity. */
 static int run_bb_k5_parallel(
     int n, double v1, double v2, double v3, double mu_lo, double mu_hi, double alpha,
     const int64_t *a, const int64_t *b, int max_nodes,
@@ -2751,10 +2909,14 @@ static int run_bb_k5_parallel(
             }
         }
     }
-    if (n_cells == 0) { *out_ue = 0; return 0; }
+    if (n_cells == 0) { *out_ue = 0; return BG_STATUS_EXCLUDED; }
 
     Strip1K5 S1 = {NULL, 0, {0}, 0};
-    strip1_k5_build(&S1, n, v1, v2, v3, a, b);
+    if (!strip1_k5_build(&S1, n, v1, v2, v3, a, b)) {
+        strip1_k5_free(&S1);
+        *out_ue = 0;
+        return BG_STATUS_ERROR;
+    }
 
     int n_thr = 1;
     if (n >= 10 && n_cells > 1) {
@@ -2769,7 +2931,7 @@ static int run_bb_k5_parallel(
     pthread_t tids[MAX_THREADS];
     int spawned[MAX_THREADS];
     for (int t = 0; t < n_thr; t++) {
-        wks[t].sh = &sh; wks[t].hit = 0; wks[t].ue = 0;
+        wks[t].sh = &sh; wks[t].found_witness = 0; wks[t].hit_unresolved = 0; wks[t].ue = 0;
         wks[t].best_v = -1.0; wks[t].bp1 = *bp1; wks[t].bp2 = *bp2; wks[t].bp3 = *bp3;
         spawned[t] = 0;
     }
@@ -2781,18 +2943,25 @@ static int run_bb_k5_parallel(
         if (spawned[t]) pthread_join(tids[t], NULL);
     }
 
-    int any_hit = 0, tot_ue = 0;
+    int any_witness = 0, any_unresolved = 0, tot_ue = 0;
     double best_v = -1.0;
     for (int t = 0; t < n_thr; t++) {
         tot_ue += wks[t].ue;
-        if (wks[t].hit) { any_hit = 1; *bp1 = wks[t].bp1; *bp2 = wks[t].bp2; *bp3 = wks[t].bp3; }
-        else if (!any_hit && wks[t].best_v > best_v) {
+        if (wks[t].found_witness) {
+            any_witness = 1;
+            *bp1 = wks[t].bp1; *bp2 = wks[t].bp2; *bp3 = wks[t].bp3;
+        } else if (wks[t].hit_unresolved) {
+            any_unresolved = 1;
+            if (!any_witness) { *bp1 = wks[t].bp1; *bp2 = wks[t].bp2; *bp3 = wks[t].bp3; }
+        } else if (!any_witness && !any_unresolved && wks[t].best_v > best_v) {
             best_v = wks[t].best_v; *bp1 = wks[t].bp1; *bp2 = wks[t].bp2; *bp3 = wks[t].bp3;
         }
     }
     strip1_k5_free(&S1);
     *out_ue = tot_ue;
-    return any_hit;
+    if (any_witness) return BG_STATUS_WITNESS;
+    if (any_unresolved || __atomic_load_n(&sh.stop, __ATOMIC_ACQUIRE) != 0) return BG_STATUS_UNRESOLVED;
+    return BG_STATUS_EXCLUDED;
 }
 
 /* Probe feasible seeds + 6 steps of projected gradient ascent at fixed mu; returns 1 if witness > alpha found. */
@@ -2818,8 +2987,8 @@ static int warmstart_k5_w(
     for (int it = 0; it < 6; it++) {
         double gn = sqrt(cg1*cg1 + cg2*cg2 + cg3*cg3); if (gn < 1e-8) break;
         double nx = fmax(0.0, cx + step*cg1/gn), ny = fmax(0.0, cy + step*cg2/gn), nz = fmax(0.0, cz + step*cg3/gn);
-        double sp4 = v1*nx + v2*ny + v3*nz; if (sp4 > mu && sp4 > 1e-15) { double sc = mu/sp4; nx*=sc; ny*=sc; nz*=sc; }
-        double sp0 = (1.0-v1)*nx + (1.0-v2)*ny + (1.0-v3)*nz; if (sp0 > 1.0-mu && sp0 > 1e-15) { double sc = (1.0-mu)/sp0; nx*=sc; ny*=sc; nz*=sc; }
+        double sp4 = v1*nx + v2*ny + v3*nz; if (sp4 > mu && sp4 > 0.0) { double sc = mu/sp4; nx*=sc; ny*=sc; nz*=sc; }
+        double sp0 = (1.0-v1)*nx + (1.0-v2)*ny + (1.0-v3)*nz; if (sp0 > 1.0-mu && sp0 > 0.0) { double sc = (1.0-mu)/sp0; nx*=sc; ny*=sc; nz*=sc; }
         double ng1, ng2, ng3;
         double nv = eval_prob_grad_k5_w(W, v1, v2, v3, mu, nx, ny, nz, a, b, &ng1, &ng2, &ng3, NULL); (*pe)++;
         if (nv > alpha) { *best_v_out = nv; *bp1 = nx; *bp2 = ny; *bp3 = nz; return 1; }
@@ -2836,18 +3005,19 @@ int certified_point_k5_c(
     const double *wp1, const double *wp2, const double *wp3, int nw, int max_nodes,
     double *out_p1, double *out_p2, double *out_p3, int *out_pe, int *out_ue
 ) {
-    if (n < 1 || n > MAX_PASCAL_N) return -1;
-    Work W; work_init(&W, n);
+    if (n < 1 || n > MAX_PASCAL_N || max_nodes < 0) return BG_STATUS_ERROR;
+    Work W;
+    if (!work_init(&W, n)) return BG_STATUS_ERROR;
     int pe = 0, ue = 0;
     double best_v = -1.0, bp1 = 0.0, bp2 = 0.0, bp3 = 0.0;
     if (warmstart_k5_w(&W, v1, v2, v3, mu, alpha, a, b, wp1, wp2, wp3, nw, &best_v, &bp1, &bp2, &bp3, &pe)) {
-        work_free(&W); *out_p1 = bp1; *out_p2 = bp2; *out_p3 = bp3; *out_pe = pe; *out_ue = ue; return 1;
+        work_free(&W); *out_p1 = bp1; *out_p2 = bp2; *out_p3 = bp3; *out_pe = pe; *out_ue = ue; return BG_STATUS_WITNESS;
     }
     work_free(&W);
 
-    int result = run_bb_k5_parallel(n, v1, v2, v3, mu, mu, alpha, a, b, max_nodes, &bp1, &bp2, &bp3, &ue);
+    int status = run_bb_k5_parallel(n, v1, v2, v3, mu, mu, alpha, a, b, max_nodes, &bp1, &bp2, &bp3, &ue);
     *out_p1 = bp1; *out_p2 = bp2; *out_p3 = bp3; *out_pe = pe; *out_ue = ue;
-    return result;
+    return status;
 }
 
 int certify_mubox_k5_c(
@@ -2856,19 +3026,20 @@ int certify_mubox_k5_c(
     const double *wp1, const double *wp2, const double *wp3, int nw, int max_nodes,
     double *out_p1, double *out_p2, double *out_p3, int *out_pe, int *out_ue
 ) {
-    if (n < 1 || n > MAX_PASCAL_N) return -1;
-    Work W; work_init(&W, n);
+    if (n < 1 || n > MAX_PASCAL_N || max_nodes < 0) return BG_STATUS_ERROR;
+    Work W;
+    if (!work_init(&W, n)) return BG_STATUS_ERROR;
     int pe = 0, ue = 0;
     double best_v = -1.0, bp1 = 0.0, bp2 = 0.0, bp3 = 0.0;
     double mus[2] = {mu_hi, mu_lo};
     for (int m = 0; m < 2; m++) {
         if (warmstart_k5_w(&W, v1, v2, v3, mus[m], alpha, a, b, wp1, wp2, wp3, nw, &best_v, &bp1, &bp2, &bp3, &pe)) {
-            work_free(&W); *out_p1 = bp1; *out_p2 = bp2; *out_p3 = bp3; *out_pe = pe; *out_ue = ue; return 0;
+            work_free(&W); *out_p1 = bp1; *out_p2 = bp2; *out_p3 = bp3; *out_pe = pe; *out_ue = ue; return BG_STATUS_WITNESS;
         }
     }
     work_free(&W);
 
-    int hit = run_bb_k5_parallel(n, v1, v2, v3, mu_lo, mu_hi, alpha, a, b, max_nodes, &bp1, &bp2, &bp3, &ue);
+    int status = run_bb_k5_parallel(n, v1, v2, v3, mu_lo, mu_hi, alpha, a, b, max_nodes, &bp1, &bp2, &bp3, &ue);
     *out_p1 = bp1; *out_p2 = bp2; *out_p3 = bp3; *out_pe = pe; *out_ue = ue;
-    return hit ? 0 : 1;
+    return status;
 }
