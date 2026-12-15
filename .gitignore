@@ -1,0 +1,16 @@
+# Compiled shared library & objects
+*.so
+*.dylib
+*.dll
+*.o
+
+# Python cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local scratch benchmarks & charts
+bench/
+
+# OS
+.DS_Store
