@@ -266,7 +266,7 @@ Differentiating gives
 \]
 (with $\Pp(Y = -1) = 0$).
 For $k_0 = -1$ the derivative is strictly positive; for $0 \le k_0 \le m - 2$, the ratio of the two terms scales as $(\mu / (1 - \mu))^{m - 1 - k_0}$, strictly increasing in $\mu$.
-Thus $f_{k_0}$ is quasiconvex on $(0, 1)$ with $f_{k_0}(L_{\mathrm{G}}) \le \alpha$, so $\{\mu \in (L_{\mathrm{G}}, p_{\mathrm{jump}}] : f_{k_0}(\mu) \le \alpha\}$ is either empty (giving $L_{\mathrm{BG}} = L_{\mathrm{G}}$, as in Proposition~\ref{prop:strict}(i)) or an interval $(L_{\mathrm{G}}, \mu^*]$.
+Thus $f_{k_0}$ is quasiconvex on $(0, 1)$ with $f_{k_0}(L_{\mathrm{G}}) \le \alpha$, so $\{\mu \in (L_{\mathrm{G}}, p_{\mathrm{jump}}] : f_{k_0}(\mu) \le \alpha\}$ (where $f_{k_0}(p_{\mathrm{jump}}) = \lim_{\mu \to p_{\mathrm{jump}}^-} \gamma(x; \mu)$) is either empty (giving $L_{\mathrm{BG}} = L_{\mathrm{G}}$, as in Proposition~\ref{prop:strict}(i)) or an interval $(L_{\mathrm{G}}, \mu^*]$.
 Consequently, if $f_{k_0}(p_{\mathrm{jump}}) \le \alpha$ then $L_{\mathrm{BG}} = p_{\mathrm{jump}}$; otherwise bisection on $[L_{\mathrm{G}}, p_{\mathrm{jump}}]$ using the sign of $f_{k_0}(\mu) - \alpha$ converges to the unique threshold $\mu^* = \inf\{\mu \in (L_{\mathrm{G}}, p_{\mathrm{jump}}] : f_{k_0}(\mu) > \alpha\} \in [L_{\mathrm{G}}, p_{\mathrm{jump}})$ \cite{klaschka2010}.
 The implementation uses the left end of the numerical jump bracket to stop the continuous search before the discontinuity. For fixed $\alpha$ the computation requires $O(\log n + \log(1/\mathrm{tol}))$ incomplete Beta evaluations for any $n \ge 1$.
 
@@ -446,11 +446,12 @@ Accounting for $|\delta| = O(h)$, $\sum_{y \in \partial_1 R} \Pp_{p_c}(y) \le 1$
 Near a boundary face where $j \in Z$ and $c_j > 0$, this relative estimate does not hold: for example, with a single middle count $c_1 = 1$ on $u_1 \in [0, h]$ and anchor $u_{c,1} = h / 2$, the integral lower bound $\Pp_{p_c}(y) \int_0^1 (1 - t)\,dt = \frac12 \Pp_{p_c}(y)$ leaves a relative gap of at least $\frac12$, although $\Pp_{p_c}(y) = O(h^{k_0})$ itself vanishes as $h \to 0$.
 \end{remark}
 
-In the implementation, every skipped tail point with $p_{\mathrm{hi}}(y) < p_{\mathrm{skip}}$ adds $+ n\,n_{\mathrm{skip}}\,p_{\mathrm{skip}}\,\Delta_{\max}$ to $\UBLMI(B)$ (and $\pm n\,n_{\mathrm{skip}}\,p_{\mathrm{skip}}$ to $[G_{\mathrm{lo}}, G_{\mathrm{hi}}]$), where
+In the implementation, every skipped tail point with $p_{\mathrm{hi}}(y) < p_{\mathrm{skip}}$ adds $+ n\,n_{\mathrm{skip}}\,p_{\mathrm{skip}}\,\Delta_{\max}$ to $\UBLMI(B)$ (and $\pm n\,n_{\mathrm{skip}}\,p_{\mathrm{skip}}$ to $[G_{\mathrm{lo}}, G_{\mathrm{hi}}]$), where $p_{\mathrm{skip}} = 7 \times 10^{-13}$ for $k = 3$ and adapts within $[7 \times 10^{-13}, 10^{-6}]$ to the headroom below $\alpha$ for $k \in \{4, 5\}$, and
 \[
   \Delta_{\max} = \sum_{a=1}^{k-2} \max(h_a - u_{c,a},\, u_{c,a} - \ell_a) + \Ind_{\mu_{\mathrm{lo}} < \mu_{\mathrm{hi}}} \max(\mu_{\mathrm{hi}} - \mu_c,\, \mu_c - \mu_{\mathrm{lo}}).
 \]
-Because $|d_j(y)| \le 1$ and $|d_\mu(y)| \le 1$, tail skipping preserves the upper-bound inequality in exact arithmetic.
+An additional slack $+(k - 2)(n + 1)\varepsilon_{\mathrm{trunc}}$ accounts for PMF truncation at the anchor evaluation $f(u_c, \mu_c)$.
+Because $|d_j(y)| \le 1$ and $|d_\mu(y)| \le 1$, tail skipping and anchor truncation preserve the upper-bound inequality in exact arithmetic.
 
 \subsection{Tri-state verdicts and continuous-\texorpdfstring{$\mu$}{mu} exclusion sweep}\label{sec:islands}
 
@@ -504,14 +505,14 @@ Bounding inner endpoint accuracy requires bracketing $\inf A(x)$ between an excl
 
 The solver consists of a standalone C99 shared library (\texttt{bg\_engine.c}) called from a Python module (\texttt{blaker\_gaffke.py}) depending only on \texttt{numpy} and the Python standard library.
 Three implementation choices drive performance:
-(a) for $k \in \{4, 5\}$ and $n \le 101$, $\Pp_{p_c}(y)$ inside $\UBLMI$ is computed from precomputed power tables $p_{c,j}^c$, and for $|\alpha_{\mathrm{tan}}| \le 0.5$ or $0 \le \beta \le 0.6$, the exponential and integral factors are bounded by degree-4 and degree-3 polynomials valid on those domains;
+(a) for $k \in \{4, 5\}$, $\Pp_{p_c}(y)$ inside $\UBLMI$ is computed from precomputed power tables $p_{c,j}^c$ when $n \le 101$, using degree-4 upper polynomial bounds on $\exp$ and $(e^{\alpha} - 1)/\alpha$ for $|\alpha_{\mathrm{tan}}| \le 0.5$ on that power-table path, and degree-3 lower polynomial bounds on $\exp(-\beta)$ and $(1 - e^{-\beta})/\beta$ for $0 \le \beta \le 0.6$ across all $n$;
 (b) for $k = 5$ and $n \ge 10$, the root $4 \times 4 \times 4$ grid of $3$D cells is distributed across up to $8$ POSIX threads sharing the read-only boundary strip $\partial_1 R$ with atomic early termination and exact shared node-budget accounting;
 (c) Dirichlet tail probabilities are evaluated via Bromwich saddlepoint quadrature \cite{gilpelaez1951,daniels1954,helstrom1978,abraham2026} with contour offset $c_{\min} = \min\bigl(0.5/\sqrt{\kappa''(0)},\, 0.25\,c_{\mathrm{pole}}\bigr)$ and phase-frequency panel caps $8/|\theta'(t)|$.
 
 Theorems~\ref{thm:k2}--\ref{thm:islands} and Lemmas~\ref{lem:staircase}--\ref{lem:lmi} hold in exact real arithmetic.
-The C99 and Python software executes in IEEE-754 double precision without interval-arithmetic verification of internal quadrature or floating-point sums.
+The C99 and Python software executes in IEEE-754 double precision without interval-arithmetic verification of internal quadrature or floating-point sums; as a defensive rounding guard, branch-and-bound pruning requires upper bounds to satisfy $\mathrm{UB} \le (1 - 10^{-10})\,\alpha$ before returning \texttt{EXCLUDED}.
 To prevent inward rounding of reported endpoints on extreme scales (such as adjacent floating-point support values $1$ and $1 + 2^{-52}$, or very small $\alpha = 10^{-14}$, both covered by regression tests), \texttt{gaffke\_ci} bisects on the support scale (rescaled to the unit interval if the range overflows) and returns outward brackets (\texttt{lo} for lower limits, \texttt{hi} for upper limits), while \texttt{blaker\_gaffke\_ci} solves the upper endpoint symmetrically via reflection to avoid $1 - u$ cancellation and maps $[0, 1]$ back to $[v_{\min}, v_{\max}]$ using exact rational arithmetic with outward rounding to the nearest enclosing IEEE-754 double.
-For three to five categories the Blaker solver rejects supports whose distinct values coincide in either normalized orientation. It retains every positive mean range in the integral bound, including widths below $10^{-15}$. We tested the implementation numerically. Across $1{,}480$ random fixed-$\mu$ and continuous-$\mu$ boxes ($k \in \{3, 4, 5\}$) with $\UBLMI$ forced on every box and $18{,}812$ coordinate gradient-interval checks, the measured maximum upper-bound excess is $0.000$ and the measured maximum gradient-interval excess is $0.000$.
+For three to five categories the Blaker solver rejects supports whose distinct values coincide in either normalized orientation. It retains every positive mean range in the integral bound, including widths below $10^{-15}$. We tested the implementation numerically. Across $1{,}480$ random fixed-$\mu$ and continuous-$\mu$ boxes ($k \in \{3, 4, 5\}$) with $\UBLMI$ forced on every box (at fixed $p_{\mathrm{skip}} = 7 \times 10^{-13}$) and $20$ sampled feasible points per box ($18{,}812$ coordinate gradient-interval checks), no sampled point exceeded $\UBLMI$ or the gradient enclosure (measured maximum positive excess $0.000$ up to double-precision rounding).
 For the standalone special functions, \texttt{reg\_betainc} achieves a maximum absolute discrepancy of $7.26 \times 10^{-14}$ against \texttt{scipy.special.betainc} across $209$ cases ($n \le 500$).
 For \texttt{gaffke\_ci}, we compared 216 cases against the Python implementation of Abraham \cite{abraham2026} (revision \texttt{e9deea2}) using \texttt{--parity}. The largest scaled endpoint difference $\max(|L-L'|,|U-U'|)/\max(1,v_{\max}-v_{\min})$ was below $4.6\times10^{-13}$. This comparison does not measure relative error in tail probabilities.
 
@@ -597,9 +598,9 @@ The $170$ adjustments reported for $k = 5, n = 10$ likewise count sweep adjustme
 
 As a concrete example on a five-star rating scale $v = (1, 2, 3, 4, 5)$, suppose $n = 20$ users give counts $x = (1, 2, 4, 7, 6)$ (sample mean $3.75$).
 At $\alpha = 0.05$, the intervals are:
-Blaker--Gaffke $[3.112, 4.205]$ (width $1.093$, computed at tolerance $2 \times 10^{-4}$),
+Blaker--Gaffke $[3.112, 4.205]$ (width $1.093$, computed with sweep tolerance $2 \times 10^{-4}$; conservative superset exclusions can leave endpoints slightly wider than $\mathrm{tol}$, as noted in Section~\ref{sec:islands}),
 Gaffke and Ming et al.\ Proposition~4.5 $[3.059, 4.249]$ (width $1.190$; Blaker--Gaffke is $8.2\%$ shorter and nested inside it),
-Anderson $[2.539, 4.557]$ (width $2.018$),
+Anderson--DKW $[2.539, 4.557]$ (width $2.018$, using the Massart--DKW band $\sqrt{\ln(2/\alpha)/(2n)}$),
 and Hoeffding $[2.535, 4.965]$ (width $2.429$).
 For comparison, the Student $t$ interval is $[3.205, 4.295]$ (width $1.090$), nearly identical in length to Blaker--Gaffke while lacking finite-sample coverage guarantees.
 
@@ -635,7 +636,7 @@ Write a candidate mean as $\mu = 1 - \lambda / n$, and let $Y \sim \Bin(n, \lamb
 Gaffke's lower endpoint satisfies $n(1 - L_{\mathrm{G}}) = n(1 - 0.025^{1/n}) \to \log 40 \approx 3.6889$.
 For $\lambda \in [3.6, \log 40]$, by monotonicity and the Poisson limits $\Pp(\mathrm{Pois}(3.6) \ge 8) = 0.030789 > 0.027324 = \Pp(\mathrm{Pois}(3.6) = 0)$, we have $\Pp(Y \ge 8) > \Pp(Y = 0)$ uniformly over $[3.6, \log 40]$ for all sufficiently large $n$.
 Hence the Blaker rejection probability is eventually bounded above by $\Pp(Y = 0) + \Pp(Y \ge 9)$, whose limit using opposite endpoints of $[3.6, \log 40]$ is $0.027324 + 0.013465 = 0.040789 < 0.05$.
-All $\lambda \in [3.6, \log 40]$ are therefore excluded for sufficiently large $n$, giving a limiting inferior relative saving of at least $1 - 3.6 / \log 40 \approx 2.41\%$ (numerically $3.72\%$ at $n = 5{,}000$, where $n W_{\mathrm{BG}} = 3.5503$ vs.\ $n W_{\mathrm{G}} = 3.6875$).
+All $\lambda \in [3.6, \log 40]$ are therefore excluded for sufficiently large $n$, giving a limiting inferior relative saving of at least $1 - 3.6 / \log 40 \approx 2.41\%$ (the exact Poisson jump limit solves $\Pp(\mathrm{Pois}(\lambda^*) \ge 8) = e^{-\lambda^*}$ at $\lambda^* \approx 3.5501$, yielding a limiting relative saving of $3.76\%$; numerically $3.72\%$ at $n = 5{,}000$, where $n W_{\mathrm{BG}} = 3.5503$ vs.\ $n W_{\mathrm{G}} = 3.6875$).
 
 Figure~\ref{fig:width} tracks expected width reduction at $\alpha = 0.05$ under the positive-variance uniform law $p = (1/k, \dots, 1/k)$ over the tested sample sizes: exact enumeration for $k = 2$ ($n \le 200$), and paired Monte Carlo estimates with $\pm 1.96\,\mathrm{SE}$ error bars for $k = 3$ ($n_{\mathrm{MC}} = 200$, $n \le 200$), $k = 4$ ($n_{\mathrm{MC}} = 100$ for $n \le 20$ and $n_{\mathrm{MC}} = 60$ for $n = 30, 40$), and $k = 5$ ($n_{\mathrm{MC}} = 60$ for $n \le 15$, $n_{\mathrm{MC}} = 40$ at $n = 20$, and $n_{\mathrm{MC}} = 30$ at $n = 30$).
 Savings start at $8.31\%$ ($k = 2$) and $14.46\%$ to $15.36\%$ ($k = 3, 4, 5$, SE $0.23\%$ to $0.28\%$) at $n = 5$, decline to $5.30\%$ ($k = 2$) and $6.85\%$ to $8.13\%$ ($k = 3, 4, 5$, SE $0.19\%$ to $0.23\%$) at $n = 20$, and reach $5.24\%$ (SE $0.13\%$) at $k = 4, n = 40$, $5.39\%$ (SE $0.19\%$) at $k = 5, n = 30$, and $1.60\%$ ($k = 2$) and $2.43\%$ (SE $0.03\%$, $k = 3$) at $n = 200$.

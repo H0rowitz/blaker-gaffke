@@ -32,6 +32,12 @@
 #define MAX_THREADS 8
 #define DIRICHLET_STACK_K 32
 #define PMF_TRUNC_EPS 1e-18
+/* Relative outward guard on upper-bound exclusion checks to absorb IEEE-754 rounding. */
+#define UB_EXCL_REL_GUARD 1e-10
+
+static inline double excl_threshold(double alpha) {
+    return alpha * (1.0 - UB_EXCL_REL_GUARD);
+}
 
 /* Tri-state solver return codes shared across point and mu-box routines.
  * Only BG_STATUS_EXCLUDED authorizes discarding a candidate mean or mean interval. */
@@ -1176,7 +1182,8 @@ static double eval_box_ub_lmi_k3_w(
     double best = U[0];
     for (int r = 1; r < ncor; r++) if (U[r] > best) best = U[r];
     double max_step = fmax(-dlo1, dhi1) + (vary_mu ? fmax(-dlomu, dhimu) : 0.0);
-    return fc + (double)n * (best + (double)n_skip * SKIP_P * max_step);
+    double fc_slack = (double)(n + 1) * PMF_TRUNC_EPS;
+    return fc + fc_slack + (double)n * (best + (double)n_skip * SKIP_P * max_step);
 }
 
 static double eval_box_ub_fast_k3(
@@ -1186,7 +1193,7 @@ static double eval_box_ub_fast_k3(
 ) {
     *out_mf = 0; *out_fm = -1.0; if (out_tm) *out_tm = 0.0;
     double ub1 = eval_box_ub1_k3_w(W, v1, mu_lo, mu_hi, t_lo, t_hi, a, b);
-    if (!force_lmi && ub1 <= alpha) return ub1;
+    if (!force_lmi && ub1 <= excl_threshold(alpha)) return ub1;
 
     double mu_m = 0.5 * (mu_lo + mu_hi);
     double t_m = 0.5 * (t_lo + t_hi);
@@ -1245,7 +1252,8 @@ int certified_point_k3_c(
         double v = eval_prob_grad_k3_w(&W, v1, mu, 0.0, a, b, NULL, NULL);
         work_free(&W); *out_best_p1 = 0.0; *out_pe = 1; *out_ue = 0;
         if (!isfinite(v)) return BG_STATUS_UNRESOLVED;
-        return (v > alpha) ? BG_STATUS_WITNESS : BG_STATUS_EXCLUDED;
+        if (v > alpha) return BG_STATUS_WITNESS;
+        return (v <= excl_threshold(alpha)) ? BG_STATUS_EXCLUDED : BG_STATUS_UNRESOLVED;
     }
 
     double probes[8]; int np = 0;
@@ -1275,14 +1283,15 @@ int certified_point_k3_c(
     Box1D *heap = (Box1D *)malloc((size_t)cap * sizeof(Box1D));
     if (!heap) { work_free(&W); return BG_STATUS_ERROR; }
     Strip1K3 S1 = {NULL, 0, {0}, 0};
+    double a_excl = excl_threshold(alpha);
     int hsz = 0, n_init = 16;
     int status = BG_STATUS_UNRESOLVED;
     for (int i = 0; i < n_init; i++) {
-        double t0 = p1m * i / n_init, t1 = p1m * (i + 1) / n_init, fm, tm_a; int mf;
+        double t0 = p1m * i / n_init, t1 = (i + 1 == n_init) ? p1m : (p1m * (i + 1) / n_init), fm, tm_a; int mf;
         double ub = eval_box_ub_fast_k3(&W, &S1, v1, mu, mu, t0, t1, alpha, a, b, &fm, &tm_a, &mf, 0); ue++;
         if (mf && fm > alpha) { best_t = tm_a; status = BG_STATUS_WITNESS; goto cleanup; }
         if (!isfinite(ub)) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
-        if (ub > alpha) {
+        if (ub > a_excl) {
             Box1D bx = {ub, t0, t1};
             if (!hpush1(heap, &hsz, cap, bx)) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
         }
@@ -1292,20 +1301,20 @@ int certified_point_k3_c(
     while (hsz > 0) {
         if (nodes >= max_nodes) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
         Box1D cur = hpop1(heap, &hsz);
-        if (cur.ub <= alpha) { status = BG_STATUS_EXCLUDED; goto cleanup; }
+        if (cur.ub <= a_excl) { status = BG_STATUS_EXCLUDED; goto cleanup; }
         if (cur.t1 - cur.t0 < 1e-11) { best_t = 0.5 * (cur.t0 + cur.t1); status = BG_STATUS_UNRESOLVED; goto cleanup; }
         double tm = 0.5 * (cur.t0 + cur.t1), fm1, fm2, ta1, ta2; int mf1, mf2;
         double u1 = eval_box_ub_fast_k3(&W, &S1, v1, mu, mu, cur.t0, tm, alpha, a, b, &fm1, &ta1, &mf1, 0); ue++;
         if (mf1 && fm1 > alpha) { best_t = ta1; status = BG_STATUS_WITNESS; goto cleanup; }
         if (!isfinite(u1)) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
-        if (u1 > alpha) {
+        if (u1 > a_excl) {
             Box1D bx = {u1, cur.t0, tm};
             if (!hpush1(heap, &hsz, cap, bx)) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
         }
         double u2 = eval_box_ub_fast_k3(&W, &S1, v1, mu, mu, tm, cur.t1, alpha, a, b, &fm2, &ta2, &mf2, 0); ue++;
         if (mf2 && fm2 > alpha) { best_t = ta2; status = BG_STATUS_WITNESS; goto cleanup; }
         if (!isfinite(u2)) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
-        if (u2 > alpha) {
+        if (u2 > a_excl) {
             Box1D bx = {u2, tm, cur.t1};
             if (!hpush1(heap, &hsz, cap, bx)) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
         }
@@ -1345,15 +1354,16 @@ int certify_mubox_k3_c(
     Box1D *heap = (Box1D *)malloc((size_t)cap * sizeof(Box1D));
     if (!heap) { work_free(&W); return BG_STATUS_ERROR; }
     Strip1K3 S1 = {NULL, 0, {0}, 0};
+    double a_excl = excl_threshold(alpha);
     int hsz = 0, n_init = 16;
     int status = BG_STATUS_UNRESOLVED;
     double out_h = hint_p1;
     for (int i = 0; i < n_init; i++) {
-        double t0 = p1u * i / n_init, t1 = p1u * (i + 1) / n_init, fm, tm_a; int mf;
+        double t0 = p1u * i / n_init, t1 = (i + 1 == n_init) ? p1u : (p1u * (i + 1) / n_init), fm, tm_a; int mf;
         double ub = eval_box_ub_fast_k3(&W, &S1, v1, mu_lo, mu_hi, t0, t1, alpha, a, b, &fm, &tm_a, &mf, 0); ue++;
         if (mf && fm > alpha) { out_h = tm_a; status = BG_STATUS_WITNESS; goto cleanup; }
         if (!isfinite(ub)) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
-        if (ub > alpha) {
+        if (ub > a_excl) {
             Box1D bx = {ub, t0, t1};
             if (!hpush1(heap, &hsz, cap, bx)) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
         }
@@ -1362,20 +1372,20 @@ int certify_mubox_k3_c(
     while (hsz > 0) {
         if (nodes >= max_nodes) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
         Box1D cur = hpop1(heap, &hsz);
-        if (cur.ub <= alpha) { status = BG_STATUS_EXCLUDED; goto cleanup; }
+        if (cur.ub <= a_excl) { status = BG_STATUS_EXCLUDED; goto cleanup; }
         if (cur.t1 - cur.t0 < 1e-9) { out_h = 0.5 * (cur.t0 + cur.t1); status = BG_STATUS_UNRESOLVED; goto cleanup; }
         double tm = 0.5 * (cur.t0 + cur.t1), fm1, fm2, ta1, ta2; int mf1, mf2;
         double u1 = eval_box_ub_fast_k3(&W, &S1, v1, mu_lo, mu_hi, cur.t0, tm, alpha, a, b, &fm1, &ta1, &mf1, 0); ue++;
         if (mf1 && fm1 > alpha) { out_h = ta1; status = BG_STATUS_WITNESS; goto cleanup; }
         if (!isfinite(u1)) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
-        if (u1 > alpha) {
+        if (u1 > a_excl) {
             Box1D bx = {u1, cur.t0, tm};
             if (!hpush1(heap, &hsz, cap, bx)) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
         }
         double u2 = eval_box_ub_fast_k3(&W, &S1, v1, mu_lo, mu_hi, tm, cur.t1, alpha, a, b, &fm2, &ta2, &mf2, 0); ue++;
         if (mf2 && fm2 > alpha) { out_h = ta2; status = BG_STATUS_WITNESS; goto cleanup; }
         if (!isfinite(u2)) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
-        if (u2 > alpha) {
+        if (u2 > a_excl) {
             Box1D bx = {u2, tm, cur.t1};
             if (!hpush1(heap, &hsz, cap, bx)) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
         }
@@ -1670,8 +1680,9 @@ static double eval_box_ub_lmi_k4_w(
     double max_step = fmax(-dlo1, dhi1) + fmax(-dlo2, dhi2) + (vary_mu ? fmax(-dlomu, dhimu) : 0.0);
 
     double skip_p = 7.0e-13;
-    if (alpha > fc + 1e-5) {
-        double target_err = fmin(5e-4, fmax(1e-8, 0.015 * (alpha - fc)));
+    double a_excl = excl_threshold(alpha);
+    if (a_excl > fc + 1e-5) {
+        double target_err = fmin(5e-4, fmax(1e-8, 0.015 * (a_excl - fc)));
         double denom = (double)n * (double)(S->len + 1) * fmax(1e-5, max_step);
         skip_p = fmin(1e-6, fmax(7.0e-13, target_err / denom));
     }
@@ -1838,7 +1849,8 @@ static double eval_box_ub_lmi_k4_w(
     }
     double best = U[0];
     for (int r = 1; r < ncor; r++) if (U[r] > best) best = U[r];
-    return fc + (double)n * best + skip_g * max_step;
+    double fc_slack = 2.0 * (double)(n + 1) * PMF_TRUNC_EPS;
+    return fc + fc_slack + (double)n * best + skip_g * max_step;
 }
 
 static double eval_box_ub_fast_k4(
@@ -1852,7 +1864,7 @@ static double eval_box_ub_fast_k4(
     if (!feasible_k4_box(v1, v2, mu_lo, mu_hi, x0, y0)) return 0.0;
 
     double ub1 = eval_box_ub1_k4_w(W, v1, v2, mu_lo, mu_hi, x0, x1, y0, y1, a, b);
-    if (!force_lmi && ub1 <= alpha) return ub1;
+    if (!force_lmi && ub1 <= excl_threshold(alpha)) return ub1;
 
     double mu_m = 0.5 * (mu_lo + mu_hi);
     double xm = 0.5 * (x0 + x1), ym = 0.5 * (y0 + y1);
@@ -1926,9 +1938,10 @@ static inline int push_k4_box(
                                     &fc, &ax, &ay, glo, ghi, &has_g, &has_a, 0);
     (*ue)++;
     if (has_a && fc > *best_v) { *best_v = fc; *bp1 = ax; *bp2 = ay; }
+    double a_excl = excl_threshold(alpha);
     if (has_a && fc > alpha) return BG_PUSH_WITNESS;
     if (!isfinite(ub)) return BG_PUSH_UNRESOLVED;
-    if (ub <= alpha) return BG_PUSH_PRUNED;
+    if (ub <= a_excl) return BG_PUSH_PRUNED;
 
     if (has_g && mu_lo == mu_hi) {
         int full_feas = (mu_lo - v1*x1 - v2*y1 >= 0.0) && ((1.0 - mu_lo) - (1.0 - v1)*x1 - (1.0 - v2)*y1 >= 0.0);
@@ -1942,7 +1955,7 @@ static inline int push_k4_box(
             if (has_a && fc > *best_v) { *best_v = fc; *bp1 = ax; *bp2 = ay; }
             if (has_a && fc > alpha) return BG_PUSH_WITNESS;
             if (!isfinite(ub)) return BG_PUSH_UNRESOLVED;
-            if (ub <= alpha) return BG_PUSH_PRUNED;
+            if (ub <= a_excl) return BG_PUSH_PRUNED;
         }
     }
     Box2D bx = {ub, x0, x1, y0, y1};
@@ -2005,11 +2018,12 @@ int certified_point_k4_c(
     Box2D *heap = (Box2D *)malloc((size_t)cap * sizeof(Box2D));
     if (!heap) { work_free(&W); return BG_STATUS_ERROR; }
     Strip1K4 S1 = {NULL, 0, {0}, 0};
+    double a_excl = excl_threshold(alpha);
     int hsz = 0, g = 6, status = BG_STATUS_UNRESOLVED;
     for (int i = 0; i < g; i++) {
-        double x0 = c1*i/g, x1 = c1*(i+1)/g;
+        double x0 = c1*i/g, x1 = (i+1 == g) ? c1 : (c1*(i+1)/g);
         for (int j = 0; j < g; j++) {
-            double y0 = c2*j/g, y1 = c2*(j+1)/g;
+            double y0 = c2*j/g, y1 = (j+1 == g) ? c2 : (c2*(j+1)/g);
             int rc = push_k4_box(&W, &S1, heap, &hsz, cap, v1, v2, mu, mu, alpha, x0, x1, y0, y1, a, b, &best_v, &bp1, &bp2, &ue);
             if (rc == BG_PUSH_WITNESS) { status = BG_STATUS_WITNESS; goto cleanup; }
             if (rc == BG_PUSH_UNRESOLVED) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
@@ -2019,7 +2033,7 @@ int certified_point_k4_c(
     while (hsz > 0) {
         if (nodes >= max_nodes) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
         Box2D cur = hpop2(heap, &hsz);
-        if (cur.ub <= alpha) { status = BG_STATUS_EXCLUDED; goto cleanup; }
+        if (cur.ub <= a_excl) { status = BG_STATUS_EXCLUDED; goto cleanup; }
         double dx = cur.x1 - cur.x0, dy = cur.y1 - cur.y0;
         if (dx < 1e-8 && dy < 1e-8) { bp1 = 0.5*(cur.x0+cur.x1); bp2 = 0.5*(cur.y0+cur.y1); status = BG_STATUS_UNRESOLVED; goto cleanup; }
         int r1, r2;
@@ -2075,11 +2089,12 @@ int certify_mubox_k4_c(
     Box2D *heap = (Box2D *)malloc((size_t)cap * sizeof(Box2D));
     if (!heap) { work_free(&W); return BG_STATUS_ERROR; }
     Strip1K4 S1 = {NULL, 0, {0}, 0};
+    double a_excl = excl_threshold(alpha);
     int hsz = 0, g = 6, status = BG_STATUS_UNRESOLVED;
     for (int i = 0; i < g; i++) {
-        double x0 = c1*i/g, x1 = c1*(i+1)/g;
+        double x0 = c1*i/g, x1 = (i+1 == g) ? c1 : (c1*(i+1)/g);
         for (int j = 0; j < g; j++) {
-            double y0 = c2*j/g, y1 = c2*(j+1)/g;
+            double y0 = c2*j/g, y1 = (j+1 == g) ? c2 : (c2*(j+1)/g);
             int rc = push_k4_box(&W,&S1,heap,&hsz,cap,v1,v2,mu_lo,mu_hi,alpha,x0,x1,y0,y1,a,b,&best_v,&bp1,&bp2,&ue);
             if (rc == BG_PUSH_WITNESS) { status = BG_STATUS_WITNESS; goto cleanup; }
             if (rc == BG_PUSH_UNRESOLVED) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
@@ -2089,7 +2104,7 @@ int certify_mubox_k4_c(
     while (hsz > 0) {
         if (nodes >= max_nodes) { status = BG_STATUS_UNRESOLVED; goto cleanup; }
         Box2D cur = hpop2(heap, &hsz);
-        if (cur.ub <= alpha) { status = BG_STATUS_EXCLUDED; goto cleanup; }
+        if (cur.ub <= a_excl) { status = BG_STATUS_EXCLUDED; goto cleanup; }
         double dx = cur.x1 - cur.x0, dy = cur.y1 - cur.y0;
         if (dx < 1e-8 && dy < 1e-8) { bp1 = 0.5*(cur.x0+cur.x1); bp2 = 0.5*(cur.y0+cur.y1); status = BG_STATUS_UNRESOLVED; goto cleanup; }
         int r1, r2;
@@ -2455,8 +2470,9 @@ static double eval_box_ub_lmi_k5_w(
     double max_step = fmax(-dlo1, dhi1) + fmax(-dlo2, dhi2) + fmax(-dlo3, dhi3) + (vary_mu ? fmax(-dlomu, dhimu) : 0.0);
 
     double skip_p = 7.0e-13;
-    if (alpha > fc + 1e-5) {
-        double target_err = fmin(5e-4, fmax(1e-8, 0.015 * (alpha - fc)));
+    double a_excl = excl_threshold(alpha);
+    if (a_excl > fc + 1e-5) {
+        double target_err = fmin(5e-4, fmax(1e-8, 0.015 * (a_excl - fc)));
         double denom = (double)n * (double)(S->len + 1) * fmax(1e-5, max_step);
         skip_p = fmin(1e-6, fmax(7.0e-13, target_err / denom));
     }
@@ -2643,7 +2659,8 @@ static double eval_box_ub_lmi_k5_w(
     }
     double best = U[0];
     for (int r = 1; r < ncor; r++) if (U[r] > best) best = U[r];
-    return fc + (double)n * best + skip_g * max_step;
+    double fc_slack = 3.0 * (double)(n + 1) * PMF_TRUNC_EPS;
+    return fc + fc_slack + (double)n * best + skip_g * max_step;
 }
 
 static double eval_box_ub_fast_k5(
@@ -2657,7 +2674,7 @@ static double eval_box_ub_fast_k5(
     if (!feasible_k5_box(v1, v2, v3, mu_lo, mu_hi, x0, y0, z0)) return 0.0;
 
     double ub1 = eval_box_ub1_k5_w(W, v1, v2, v3, mu_lo, mu_hi, x0, x1, y0, y1, z0, z1, a, b);
-    if (!force_lmi && ub1 <= alpha) return ub1;
+    if (!force_lmi && ub1 <= excl_threshold(alpha)) return ub1;
 
     double mu_m = 0.5*(mu_lo + mu_hi), xm = 0.5*(x0 + x1), ym = 0.5*(y0 + y1), zm = 0.5*(z0 + z1);
     double p4_b = mu_m - v1*x0 - v2*y0 - v3*z0;
@@ -2734,9 +2751,10 @@ static inline int push_k5_box(
                                     &fc, &ax, &ay, &az, glo, ghi, &has_g, &has_a, 0);
     (*ue)++;
     if (has_a && fc > *best_v) { *best_v = fc; *bp1 = ax; *bp2 = ay; *bp3 = az; }
+    double a_excl = excl_threshold(alpha);
     if (has_a && fc > alpha) return BG_PUSH_WITNESS;
     if (!isfinite(ub)) return BG_PUSH_UNRESOLVED;
-    if (ub <= alpha) return BG_PUSH_PRUNED;
+    if (ub <= a_excl) return BG_PUSH_PRUNED;
 
     if (has_g && mu_lo == mu_hi) {
         int full_feas = (mu_lo - v1*x1 - v2*y1 - v3*z1 >= 0.0)
@@ -2752,7 +2770,7 @@ static inline int push_k5_box(
             if (has_a && fc > *best_v) { *best_v = fc; *bp1 = ax; *bp2 = ay; *bp3 = az; }
             if (has_a && fc > alpha) return BG_PUSH_WITNESS;
             if (!isfinite(ub)) return BG_PUSH_UNRESOLVED;
-            if (ub <= alpha) return BG_PUSH_PRUNED;
+            if (ub <= a_excl) return BG_PUSH_PRUNED;
         }
     }
     Box3D bx = {ub, x0, x1, y0, y1, z0, z1};
@@ -2833,7 +2851,7 @@ static void *bb_k5_worker_fn(void *arg) {
                 break;
             }
             Box3D cur = hpop3(heap, &hsz);
-            if (cur.ub <= sh->alpha) break;
+            if (cur.ub <= excl_threshold(sh->alpha)) break;
             double dx = cur.x1 - cur.x0, dy = cur.y1 - cur.y0, dz = cur.z1 - cur.z0;
             if (dx < 1e-7 && dy < 1e-7 && dz < 1e-7) {
                 bp1 = 0.5*(cur.x0+cur.x1); bp2 = 0.5*(cur.y0+cur.y1); bp3 = 0.5*(cur.z0+cur.z1);
@@ -2897,11 +2915,11 @@ static int run_bb_k5_parallel(
     Box3D cells[64];
     int n_cells = 0, g = 4;
     for (int i = 0; i < g; i++) {
-        double x0 = c1*i/g, x1 = c1*(i+1)/g;
+        double x0 = c1*i/g, x1 = (i+1 == g) ? c1 : (c1*(i+1)/g);
         for (int j = 0; j < g; j++) {
-            double y0 = c2*j/g, y1 = c2*(j+1)/g;
+            double y0 = c2*j/g, y1 = (j+1 == g) ? c2 : (c2*(j+1)/g);
             for (int l = 0; l < g; l++) {
-                double z0 = c3*l/g, z1 = c3*(l+1)/g;
+                double z0 = c3*l/g, z1 = (l+1 == g) ? c3 : (c3*(l+1)/g);
                 if (feasible_k5_box(v1, v2, v3, mu_lo, mu_hi, x0, y0, z0)) {
                     Box3D bx = {0.0, x0, x1, y0, y1, z0, z1};
                     cells[n_cells++] = bx;
